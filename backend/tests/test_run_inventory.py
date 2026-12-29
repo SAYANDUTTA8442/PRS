@@ -79,6 +79,12 @@ def test_run_lifecycle_coaches_and_berth_inventory(monkeypatch):
             json={"berth_types": ["INVALID"]},
         )
         assert invalid_layout.status_code == 422
+        class_mismatch = client.put(
+            f"/api/v1/admin/coaches/{coach_id}/berths",
+            headers=headers,
+            json={"berth_types": ["SEAT"]},
+        )
+        assert class_mismatch.status_code == 422
 
         booking = client.post(
             f"/api/v1/runs/{run_one}/bookings",

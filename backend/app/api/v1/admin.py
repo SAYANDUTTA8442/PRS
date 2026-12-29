@@ -409,6 +409,16 @@ RUN_TRANSITIONS = {
     "CANCELLED": set(),
 }
 ALLOWED_BERTH_TYPES = {"LB", "MB", "UB", "SL", "SU", "SIDE_L", "SIDE_U", "SEAT"}
+CLASS_BERTH_TYPES = {
+    "SL": {"LB", "MB", "UB", "SL", "SU"},
+    "3A": {"LB", "MB", "UB", "SL", "SU"},
+    "3E": {"LB", "MB", "UB", "SL", "SU"},
+    "2A": {"LB", "UB", "SL", "SU"},
+    "1A": {"LB", "UB"},
+    "CC": {"SEAT"},
+    "EC": {"SEAT"},
+    "2S": {"SEAT"},
+}
 
 
 def _locked_run(db: Session, run_id: int) -> TrainRun:
@@ -572,6 +582,14 @@ def replace_coach_berths(
         raise HTTPException(status_code=404, detail="Coach not found")
     run = _locked_run(db, coach.run_id)
     _ensure_inventory_editable(db, run)
+    allowed_for_class = CLASS_BERTH_TYPES.get(coach.class_code)
+    if allowed_for_class is not None:
+        invalid_for_class = sorted(set(payload.berth_types) - allowed_for_class)
+        if invalid_for_class:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Berth types {', '.join(invalid_for_class)} are incompatible with class {coach.class_code}",
+            )
     db.execute(delete(RunBerth).where(RunBerth.run_coach_id == coach_id))
     db.add_all([
         RunBerth(run_coach_id=coach_id, berth_number=number, berth_type=berth_type)
