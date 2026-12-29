@@ -61,7 +61,8 @@ def main():
             db.add_all(template)
             db.flush()
 
-        run_date = date(2027, 1, 15)
+        # Re-seeding always creates the demo run one week ahead.
+        run_date = date.today() + timedelta(days=7)
         run = db.execute(select(TrainRun).where(
             TrainRun.train_id == train.train_id, TrainRun.journey_date == run_date
         )).scalar_one_or_none()
