@@ -14,7 +14,7 @@ from app.schemas import (
     TrainSearchResult,
 )
 from app.services.reservation_service import (
-    IdempotencyConflict, InvalidJourney, ReservationConflict,
+    CancellationNotAllowed, IdempotencyConflict, InvalidJourney, ReservationConflict,
     booking_result, cancel_passenger, create_booking,
 )
 
@@ -191,5 +191,13 @@ def cancel_booking_passenger(
 ):
     try:
         return cancel_passenger(db, pnr, passenger_id, booking_reference)
+    except CancellationNotAllowed as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "CANCELLATION_NOT_ALLOWED", "message": str(exc)},
+        ) from exc
     except InvalidJourney as exc:
-        raise HTTPException(status_code=404, detail={"code": "CANCELLATION_NOT_ALLOWED", "message": str(exc)}) from exc
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "CANCELLATION_NOT_FOUND", "message": str(exc)},
+        ) from exc
