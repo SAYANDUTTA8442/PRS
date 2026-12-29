@@ -1,5 +1,7 @@
 """Redis-backed per-IP rate limiting for sensitive passenger and admin endpoints."""
+import asyncio
 import hashlib
+from weakref import WeakKeyDictionary
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
@@ -31,7 +33,15 @@ def rate_limit_policy(method: str, path: str) -> tuple[str, int, int] | None:
 
 
 def get_redis_client(app: FastAPI) -> Redis:
-    client = getattr(app.state, "rate_limit_redis", None)
+    # TestClient can create a fresh event loop per request when it is not used
+    # as a context manager. Keep one async pool per event loop; production
+    # workers naturally reuse one loop and therefore one shared pool.
+    loop = asyncio.get_running_loop()
+    clients = getattr(app.state, "rate_limit_redis_clients", None)
+    if clients is None:
+        clients = WeakKeyDictionary()
+        app.state.rate_limit_redis_clients = clients
+    client = clients.get(loop)
     if client is None:
         client = Redis.from_url(
             settings.rate_limit_redis_url,
@@ -40,7 +50,7 @@ def get_redis_client(app: FastAPI) -> Redis:
             socket_timeout=1,
             health_check_interval=30,
         )
-        app.state.rate_limit_redis = client
+        clients[loop] = client
     return client
 
 

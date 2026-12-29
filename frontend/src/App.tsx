@@ -461,8 +461,8 @@ export default function App() {
       .filter((item, index, all) => all.findIndex(other => other.pnr === item.pnr) === index)
       .sort((left, right) => right.ticket.journey_date.localeCompare(left.ticket.journey_date))
     const submittedReference = results[0]?.status === 'fulfilled'
-      ? (results[0].value[0]?.booking_reference || references[0])
-      : references[0]
+      ? (results[0].value[0]?.booking_reference || validReferences[0] || references[0])
+      : (validReferences[0] || references[0])
     return { rows, validReferences, submittedReference }
   }
 

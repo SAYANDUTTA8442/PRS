@@ -83,7 +83,10 @@ class RunBerth(Base):
 
 class Booking(Base):
     __tablename__ = "bookings"
-    __table_args__ = (CheckConstraint("source_sequence < destination_sequence"),)
+    __table_args__ = (
+        CheckConstraint("source_sequence < destination_sequence"),
+        Index("ix_bookings_legacy_reference_hash", "legacy_booking_reference_hash", unique=True),
+    )
     booking_id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
     pnr: Mapped[str] = mapped_column(String(16), unique=True, nullable=False)
     booking_reference: Mapped[str] = mapped_column(String(40), unique=True, nullable=False)

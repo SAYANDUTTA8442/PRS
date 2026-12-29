@@ -26,7 +26,9 @@ Migration `0007_security_audit_monitoring` does the following atomically:
 3. Allows the old reference to be used once to retrieve the booking or perform cancellation.
 4. Returns the replacement reference and clears the old verifier on successful upgrade.
 
-Before running `alembic upgrade head`, set `BOOKING_REFERENCE_PEPPER` to at least 32 cryptographically random characters. A configured `JWT_SECRET_KEY` is accepted as a fallback, but a separate pepper is preferred. Keep the pepper unchanged across all API instances and backups until old references have been upgraded. Changing it early makes remaining legacy recovery verifiers unusable. The raw old reference is not retained in the database.
+Before running `alembic upgrade head`, set `BOOKING_REFERENCE_PEPPER` to at least 32 cryptographically random characters (for example, generate one with `python -c "import secrets; print(secrets.token_urlsafe(48))"`). A configured `JWT_SECRET_KEY` is accepted as a fallback, but a separate pepper is preferred. Keep the pepper unchanged across all API instances and backups until old references have been upgraded. Changing it early makes remaining legacy recovery verifiers unusable. The raw old reference is not retained in the database.
+
+Migration 0007 is intentionally irreversible: active credentials are now 128-bit and cannot safely be narrowed back to the former database constraint. Roll back by restoring a verified pre-migration backup through a deliberate recovery procedure, not by running `alembic downgrade`.
 
 New booking references contain 128 bits of random entropy. The new credential must be treated like a password: do not post it publicly or include it in support logs.
 

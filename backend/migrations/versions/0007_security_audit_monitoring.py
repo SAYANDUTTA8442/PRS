@@ -80,8 +80,9 @@ def upgrade():
 
 
 def downgrade():
-    op.drop_index("ix_booking_events_booking_created_at", table_name="booking_events")
-    op.drop_table("booking_events")
-    op.drop_index("ix_bookings_legacy_reference_hash", table_name="bookings")
-    op.drop_column("bookings", "legacy_booking_reference_hash")
-    # Newly issued 128-bit booking references are intentionally not downgraded.
+    raise RuntimeError(
+        "Migration 0007 is intentionally irreversible: legacy booking references "
+        "have been replaced, and downgrading the booking_reference column would "
+        "truncate active 128-bit credentials. Restore a pre-migration backup only "
+        "as part of a deliberate recovery procedure."
+    )
