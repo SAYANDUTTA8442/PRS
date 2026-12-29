@@ -1,11 +1,14 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+from app.core.database import engine
 from app.api.v1.routes import router
 from app.core.config import settings
 
 app = FastAPI(
     title=settings.app_name,
-    version="0.2.0",
+    version="0.3.0",
     description=(
         "Academic railway passenger reservation prototype. "
         "Not an official Indian Railways service."
@@ -23,4 +26,15 @@ app.include_router(router, prefix="/api/v1")
 
 @app.get("/health", tags=["Operations"])
 def health():
-    return {"status": "ok", "service": "rail-prs-api", "version": "0.2.0"}
+    return {"status": "ok", "service": "rail-prs-api", "version": "0.3.0"}
+
+
+@app.get("/health/ready", tags=["Operations"])
+def readiness():
+    """Readiness probe: the API is ready only when PostgreSQL accepts queries."""
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+    except SQLAlchemyError as exc:
+        raise HTTPException(status_code=503, detail="Database unavailable") from exc
+    return {"status": "ready", "database": "ok", "version": "0.3.0"}
