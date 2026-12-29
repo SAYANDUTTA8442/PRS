@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
@@ -59,3 +59,56 @@ class CancellationResponse(BaseModel):
     passenger_id: int
     reservation_status: str
     booking_status: str
+
+
+class AdminLogin(BaseModel):
+    username: str = Field(min_length=3, max_length=80)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class AdminUserResult(BaseModel):
+    user_id: int
+    username: str
+    role: str
+    is_active: bool
+    last_login_at: datetime | None = None
+    model_config = ConfigDict(from_attributes=True)
+
+
+class AdminToken(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int
+    user: AdminUserResult
+
+
+class StationCreate(BaseModel):
+    station_code: str = Field(min_length=2, max_length=10, pattern=r"^[A-Za-z0-9]+$")
+    station_name: str = Field(min_length=2, max_length=150)
+    city: str | None = Field(default=None, max_length=100)
+    state: str | None = Field(default=None, max_length=100)
+
+
+class StationResult(BaseModel):
+    station_id: int
+    station_code: str
+    station_name: str
+    city: str | None
+    state: str | None
+    is_active: bool
+    model_config = ConfigDict(from_attributes=True)
+
+
+class TrainCreate(BaseModel):
+    train_number: str = Field(min_length=1, max_length=10, pattern=r"^[A-Za-z0-9]+$")
+    train_name: str = Field(min_length=2, max_length=150)
+    train_type: str | None = Field(default=None, max_length=50)
+
+
+class TrainResult(BaseModel):
+    train_id: int
+    train_number: str
+    train_name: str
+    train_type: str | None
+    is_active: bool
+    model_config = ConfigDict(from_attributes=True)
