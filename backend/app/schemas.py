@@ -148,3 +148,28 @@ class AdminTrainRunResult(BaseModel):
     journey_date: date
     run_status: str
     stops: list[AdminRunStopResult]
+
+
+class RunStatusUpdate(BaseModel):
+    run_status: str = Field(pattern=r"^(BOARDING|DEPARTED|ARRIVED|CANCELLED)$")
+
+
+class RunCoachCreate(BaseModel):
+    coach_number: str = Field(min_length=1, max_length=10, pattern=r"^[A-Za-z0-9-]+$")
+    class_code: str = Field(min_length=2, max_length=10, pattern=r"^[A-Za-z0-9]+$")
+
+
+class BerthLayoutReplace(BaseModel):
+    berth_types: list[str] = Field(min_length=1, max_length=100)
+
+    @field_validator("berth_types")
+    @classmethod
+    def normalize_berth_types(cls, values: list[str]) -> list[str]:
+        normalized = [value.strip().upper() for value in values]
+        if any(not value for value in normalized):
+            raise ValueError("Berth type cannot be blank")
+        allowed = {"LB", "MB", "UB", "SL", "SU", "SIDE_L", "SIDE_U", "SEAT"}
+        invalid = sorted(set(normalized) - allowed)
+        if invalid:
+            raise ValueError("Unsupported berth types: " + ", ".join(invalid))
+        return normalized

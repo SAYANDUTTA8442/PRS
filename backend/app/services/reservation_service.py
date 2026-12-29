@@ -99,7 +99,9 @@ def create_booking(db: Session, run_id: int, payload: BookingCreate, idempotency
                     )
                 return booking_result(db, existing)
 
-            run = db.get(TrainRun, run_id)
+            run = db.execute(
+                select(TrainRun).where(TrainRun.run_id == run_id).with_for_update()
+            ).scalar_one_or_none()
             if not run or run.run_status != "SCHEDULED":
                 raise InvalidJourney("Train run does not exist or is not open for booking.")
 

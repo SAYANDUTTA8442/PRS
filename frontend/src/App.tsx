@@ -10,6 +10,7 @@ type AdminTrain = { train_id: number; train_number: string; train_name: string; 
 type RouteStop = { station_id: number; station_code: string; station_name: string; stop_sequence: number; arrival_time: string | null; departure_time: string | null; day_offset: number }
 type RouteStopDraft = { station_id: string; arrival_time: string; departure_time: string; day_offset: string }
 type AdminRun = { run_id: number; train_id: number; train_number: string; train_name: string; journey_date: string; run_status: string; stops: { stop_sequence: number; station_code: string; station_name: string; arrival_time: string | null; departure_time: string | null }[] }
+type RunCoach = { run_coach_id: number; run_id: number; coach_number: string; class_code: string; berth_count: number; berths: { run_berth_id: number; berth_number: number; berth_type: string }[] }
 type Booking = { pnr: string; status: string; passenger_count: number; passengers: { passenger_id: number; passenger_name: string; status: string; coach_number?: string; berth_number?: number; berth_type?: string }[] }
 
 export default function App() {
@@ -41,6 +42,11 @@ export default function App() {
   const [newTrainNumber, setNewTrainNumber] = useState('')
   const [newTrainName, setNewTrainName] = useState('')
   const [newTrainType, setNewTrainType] = useState('')
+  const [inventoryRunId, setInventoryRunId] = useState('')
+  const [runCoaches, setRunCoaches] = useState<RunCoach[]>([])
+  const [newCoachNumber, setNewCoachNumber] = useState('S1')
+  const [newCoachClass, setNewCoachClass] = useState('SL')
+  const [berthLayout, setBerthLayout] = useState('LB,MB,UB,SL,SU,SIDE_L,SIDE_U,LB,MB,UB,SL,SU')
 
   async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const response = await fetch(`${API}${path}`, init)
@@ -76,6 +82,8 @@ export default function App() {
       request<AdminRun[]>('/api/v1/admin/runs', { headers }),
     ])
     setAdminOverview(overview); setAdminStations(stations); setAdminTrains(trains); setAdminRuns(runs)
+    setInventoryRunId(runs[0] ? String(runs[0].run_id) : '')
+    if (runs[0]) await loadRunCoaches(String(runs[0].run_id), token)
     const firstTrain = trains[0] ? String(trains[0].train_id) : ''
     setRouteTrainId(firstTrain); setRunTrainId(firstTrain)
     await loadRoute(firstTrain, token)
@@ -167,6 +175,63 @@ export default function App() {
     finally { setBusy(false) }
   }
 
+  async function loadRunCoaches(runId: string, token = adminToken) {
+    setInventoryRunId(runId)
+    if (!runId) { setRunCoaches([]); return }
+    const rows = await request<RunCoach[]>(`/api/v1/admin/runs/${runId}/coaches`, { headers: authHeaders(token) })
+    setRunCoaches(rows)
+  }
+
+  async function transitionRun(run: AdminRun, target: string) {
+    setBusy(true)
+    try {
+      const result = await request<{ run_id: number; run_status: string }>(`/api/v1/admin/runs/${run.run_id}/status`, {
+        method: 'PATCH', headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ run_status: target }),
+      })
+      setAdminRuns(current => current.map(item => item.run_id === run.run_id ? { ...item, run_status: result.run_status } : item))
+      setMessage(`Run #${run.run_id}: ${run.run_status} → ${result.run_status}.`)
+    } catch (e) { setMessage(e instanceof Error ? e.message : 'Run transition failed.') }
+    finally { setBusy(false) }
+  }
+
+  async function createCoach() {
+    setBusy(true)
+    try {
+      const created = await request<RunCoach>(`/api/v1/admin/runs/${inventoryRunId}/coaches`, {
+        method: 'POST', headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ coach_number: newCoachNumber.trim(), class_code: newCoachClass.trim() }),
+      })
+      setRunCoaches(current => [...current, created].sort((a, b) => a.coach_number.localeCompare(b.coach_number)))
+      setMessage(`Coach ${created.coach_number} added to run #${inventoryRunId}.`)
+    } catch (e) { setMessage(e instanceof Error ? e.message : 'Coach creation failed.') }
+    finally { setBusy(false) }
+  }
+
+  async function saveBerthLayout(coachId: number) {
+    setBusy(true)
+    try {
+      const berthTypes = berthLayout.split(',').map(value => value.trim().toUpperCase()).filter(Boolean)
+      const updated = await request<RunCoach>(`/api/v1/admin/coaches/${coachId}/berths`, {
+        method: 'PUT', headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ berth_types: berthTypes }),
+      })
+      setRunCoaches(current => current.map(coach => coach.run_coach_id === coachId ? updated : coach))
+      setMessage(`Generated ${updated.berth_count} berths for coach ${updated.coach_number}.`)
+    } catch (e) { setMessage(e instanceof Error ? e.message : 'Berth layout generation failed.') }
+    finally { setBusy(false) }
+  }
+
+  async function removeCoach(coachId: number) {
+    setBusy(true)
+    try {
+      await request(`/api/v1/admin/coaches/${coachId}`, { method: 'DELETE', headers: authHeaders() })
+      setRunCoaches(current => current.filter(coach => coach.run_coach_id !== coachId))
+      setMessage('Coach and its berth layout removed.')
+    } catch (e) { setMessage(e instanceof Error ? e.message : 'Coach removal failed.') }
+    finally { setBusy(false) }
+  }
+
   async function search() {
     setBusy(true); setBooking(null); setSelectedRun(null); setAvailability(null); setMessage('Searching…')
     try {
@@ -235,7 +300,7 @@ export default function App() {
       <nav><button className={mode === 'passenger' ? 'active' : ''} onClick={() => setMode('passenger')}>Passenger</button><button className={mode === 'admin' ? 'active' : ''} onClick={() => setMode('admin')}>Admin</button></nav>
     </header>
     <main>
-      <section className="hero"><p className="eyebrow">ACADEMIC PROTOTYPE · v0.5</p><h1>{mode === 'passenger' ? 'Plan your next journey.' : 'Route and schedule operations.'}</h1><p>{mode === 'passenger' ? 'Search trains, check segment availability and make a prototype reservation.' : 'Configure ordered train routes and create dated train runs from protected operations controls.'}</p></section>
+      <section className="hero"><p className="eyebrow">ACADEMIC PROTOTYPE · v0.6</p><h1>{mode === 'passenger' ? 'Plan your next journey.' : 'Train operations control.'}</h1><p>{mode === 'passenger' ? 'Search trains, check segment availability and make a prototype reservation.' : 'Manage route templates, run lifecycle, coach composition and berth inventory.'}</p></section>
       {mode === 'passenger' ? <>
         <section className="panel"><h2>Find trains</h2><div className="fields">
           <label>From station code<input value={from} onChange={e => setFrom(e.target.value.toUpperCase())} maxLength={10}/></label>
@@ -297,8 +362,26 @@ export default function App() {
               {adminRuns.length === 0 ? <p className="note">No train runs have been scheduled yet.</p> : adminRuns.map(run => <article className="run-card" key={run.run_id}>
                 <div><strong>{run.train_number} · {run.train_name}</strong><small>Run #{run.run_id} · {run.journey_date} · {run.stops.length} stops</small></div><span className="pill">{run.run_status}</span>
                 <p>{run.stops.map(stop => stop.station_code).join(' → ')}</p>
+                {canOperate && <div className="run-actions">
+                  {run.run_status === 'SCHEDULED' && <><button className="secondary" onClick={() => transitionRun(run, 'BOARDING')} disabled={busy}>Start boarding</button><button className="danger" onClick={() => transitionRun(run, 'CANCELLED')} disabled={busy}>Cancel run</button></>}
+                  {run.run_status === 'BOARDING' && <><button className="primary" onClick={() => transitionRun(run, 'DEPARTED')} disabled={busy}>Mark departed</button><button className="danger" onClick={() => transitionRun(run, 'CANCELLED')} disabled={busy}>Cancel run</button></>}
+                  {run.run_status === 'DEPARTED' && <button className="primary" onClick={() => transitionRun(run, 'ARRIVED')} disabled={busy}>Mark arrived</button>}
+                </div>}
               </article>)}
             </div>
+          </section>
+          <section className="ops-section">
+            <div className="section-heading"><div><h3>Coach & berth inventory</h3><p>Assign coaches to a run, assign travel classes and generate berth layouts.</p></div></div>
+            {adminRuns.length === 0 ? <p className="note">Schedule a run before configuring its inventory.</p> : <>
+              <label>Train run<select value={inventoryRunId} onChange={e => loadRunCoaches(e.target.value)} disabled={busy}>{adminRuns.map(run => <option key={run.run_id} value={run.run_id}>#{run.run_id} · {run.train_number} · {run.journey_date} · {run.run_status}</option>)}</select></label>
+              {canOperate && <div className="create-train-form coach-create"><label>Coach number<input value={newCoachNumber} onChange={e => setNewCoachNumber(e.target.value.toUpperCase())} maxLength={10}/></label><label>Class code<input value={newCoachClass} onChange={e => setNewCoachClass(e.target.value.toUpperCase())} maxLength={10}/></label><button className="secondary" onClick={createCoach} disabled={busy || !inventoryRunId || !newCoachNumber.trim() || newCoachClass.trim().length < 2}>Add coach</button></div>}
+              {runCoaches.length === 0 ? <p className="note">No coaches assigned to this run.</p> : runCoaches.map(coach => <article className="coach-card" key={coach.run_coach_id}>
+                <div className="coach-heading"><div><strong>{coach.coach_number}</strong><small>Class {coach.class_code} · {coach.berth_count} berths</small></div>{canOperate && <button className="danger" onClick={() => removeCoach(coach.run_coach_id)} disabled={busy}>Remove coach</button>}</div>
+                <p className="berth-summary">{coach.berths.length ? coach.berths.map(berth => `${berth.berth_number}:${berth.berth_type}`).join(' · ') : 'No berth layout generated yet.'}</p>
+                {canOperate && <div className="layout-editor"><label>Berth layout (comma-separated types)<textarea rows={2} value={berthLayout} onChange={e => setBerthLayout(e.target.value)} placeholder="LB,MB,UB,SL,SU,SIDE_L,SIDE_U"/></label><button className="secondary" onClick={() => saveBerthLayout(coach.run_coach_id)} disabled={busy || !berthLayout.trim()}>Generate / replace layout</button></div>}
+              </article>)}
+              <p className="note">Supported berth types: LB, MB, UB, SL, SU, SIDE_L, SIDE_U, SEAT. Berth numbers are generated sequentially from 1. Inventory is locked after the first booking or when the run leaves SCHEDULED.</p>
+            </>}
           </section>
           <p className="note">Route edits and run creation require ADMIN or OPERATIONS. VIEWER accounts can inspect route and schedule data only. All changes are audited.</p>
         </div>}

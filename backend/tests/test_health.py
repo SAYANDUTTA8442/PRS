@@ -8,7 +8,7 @@ def test_health():
     assert response.json() == {
         "status": "ok",
         "service": "rail-prs-api",
-        "version": "0.5.0",
+        "version": "0.6.0",
     }
 
 
@@ -18,5 +18,5 @@ def test_readiness_checks_database():
     assert response.json() == {
         "status": "ready",
         "database": "ok",
-        "version": "0.5.0",
+        "version": "0.6.0",
     }

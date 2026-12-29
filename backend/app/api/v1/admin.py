@@ -5,19 +5,20 @@ from zoneinfo import ZoneInfo
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
 from app.models.entities import (
-    AdminUser, AuditLog, Booking, RunStop, Station, Train, TrainRun, TrainStop,
+    AdminUser, AuditLog, BerthOccupancy, Booking, BookingPassenger, Reservation,
+    RunBerth, RunCoach, RunStop, Station, Train, TrainRun, TrainStop,
 )
 from app.schemas import (
     AdminLogin, AdminToken, AdminTrainRunResult, AdminUserResult,
     RouteStopInput, RouteStopsReplace, StationCreate, StationResult, TrainRunCreate,
-    TrainCreate, TrainResult,
+    TrainCreate, TrainResult, RunStatusUpdate, RunCoachCreate, BerthLayoutReplace,
 )
 from app.security import create_access_token, decode_access_token, verify_password
 
@@ -396,6 +397,196 @@ def create_train_run(
         db.rollback()
         raise
     return _run_response(db, run, train)
+
+
+
+
+RUN_TRANSITIONS = {
+    "SCHEDULED": {"BOARDING", "CANCELLED"},
+    "BOARDING": {"DEPARTED", "CANCELLED"},
+    "DEPARTED": {"ARRIVED"},
+    "ARRIVED": set(),
+    "CANCELLED": set(),
+}
+ALLOWED_BERTH_TYPES = {"LB", "MB", "UB", "SL", "SU", "SIDE_L", "SIDE_U", "SEAT"}
+
+
+def _locked_run(db: Session, run_id: int) -> TrainRun:
+    run = db.execute(
+        select(TrainRun).where(TrainRun.run_id == run_id).with_for_update()
+    ).scalar_one_or_none()
+    if run is None:
+        raise HTTPException(status_code=404, detail="Train run not found")
+    return run
+
+
+def _ensure_inventory_editable(db: Session, run: TrainRun):
+    if run.run_status != "SCHEDULED":
+        raise HTTPException(status_code=409, detail="Inventory can only be edited while the run is SCHEDULED")
+    has_booking = db.execute(
+        select(Booking.booking_id).where(Booking.run_id == run.run_id).limit(1)
+    ).first()
+    if has_booking:
+        raise HTTPException(status_code=409, detail="Inventory is locked because bookings already exist for this run")
+
+
+def _coach_response(db: Session, coach: RunCoach):
+    berths = db.execute(
+        select(RunBerth).where(RunBerth.run_coach_id == coach.run_coach_id).order_by(RunBerth.berth_number)
+    ).scalars().all()
+    return {
+        "run_coach_id": coach.run_coach_id,
+        "run_id": coach.run_id,
+        "coach_number": coach.coach_number,
+        "class_code": coach.class_code,
+        "berth_count": len(berths),
+        "berths": [
+            {"run_berth_id": berth.run_berth_id, "berth_number": berth.berth_number, "berth_type": berth.berth_type}
+            for berth in berths
+        ],
+    }
+
+
+@router.patch("/runs/{run_id}/status")
+def transition_run_status(
+    run_id: int,
+    payload: RunStatusUpdate,
+    db: Session = Depends(get_db),
+    user: AdminUser = Depends(require_roles("ADMIN", "OPERATIONS")),
+):
+    run = _locked_run(db, run_id)
+    current = run.run_status
+    target = payload.run_status
+    if target not in RUN_TRANSITIONS.get(current, set()):
+        raise HTTPException(status_code=409, detail=f"Invalid run transition: {current} -> {target}")
+
+    if target == "CANCELLED":
+        booking_ids = db.execute(
+            select(Booking.booking_id).where(Booking.run_id == run_id)
+        ).scalars().all()
+        passenger_ids = db.execute(
+            select(BookingPassenger.passenger_id)
+            .join(Booking, Booking.booking_id == BookingPassenger.booking_id)
+            .where(Booking.run_id == run_id)
+        ).scalars().all()
+        reservation_ids = db.execute(
+            select(Reservation.reservation_id).where(Reservation.passenger_id.in_(passenger_ids))
+        ).scalars().all() if passenger_ids else []
+        if reservation_ids:
+            db.execute(delete(BerthOccupancy).where(BerthOccupancy.reservation_id.in_(reservation_ids)))
+            db.execute(
+                update(Reservation).where(Reservation.reservation_id.in_(reservation_ids))
+                .values(reservation_status="CANCELLED")
+            )
+        if passenger_ids:
+            db.execute(
+                update(BookingPassenger).where(BookingPassenger.passenger_id.in_(passenger_ids))
+                .values(passenger_status="CANCELLED")
+            )
+        if booking_ids:
+            db.execute(
+                update(Booking).where(Booking.booking_id.in_(booking_ids))
+                .values(booking_status="CANCELLED")
+            )
+
+    run.run_status = target
+    record_audit(db, user, "TRANSITION_RUN", "TRAIN_RUN", str(run_id), {"from": current, "to": target})
+    db.commit()
+    db.refresh(run)
+    return {"run_id": run.run_id, "run_status": run.run_status}
+
+
+@router.get("/runs/{run_id}/coaches")
+def list_run_coaches(
+    run_id: int,
+    db: Session = Depends(get_db),
+    user: AdminUser = Depends(require_roles("ADMIN", "OPERATIONS", "VIEWER")),
+):
+    if db.get(TrainRun, run_id) is None:
+        raise HTTPException(status_code=404, detail="Train run not found")
+    coaches = db.execute(
+        select(RunCoach).where(RunCoach.run_id == run_id).order_by(RunCoach.coach_number)
+    ).scalars().all()
+    return [_coach_response(db, coach) for coach in coaches]
+
+
+@router.post("/runs/{run_id}/coaches", status_code=status.HTTP_201_CREATED)
+def create_run_coach(
+    run_id: int,
+    payload: RunCoachCreate,
+    db: Session = Depends(get_db),
+    user: AdminUser = Depends(require_roles("ADMIN", "OPERATIONS")),
+):
+    run = _locked_run(db, run_id)
+    _ensure_inventory_editable(db, run)
+    coach = RunCoach(
+        run_id=run_id,
+        coach_number=payload.coach_number.strip().upper(),
+        class_code=payload.class_code.strip().upper(),
+    )
+    db.add(coach)
+    try:
+        db.flush()
+        record_audit(db, user, "CREATE_COACH", "RUN_COACH", str(coach.run_coach_id),
+                     {"run_id": run_id, "coach_number": coach.coach_number, "class_code": coach.class_code})
+        db.commit()
+        db.refresh(coach)
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Coach number already exists for this run") from exc
+    return _coach_response(db, coach)
+
+
+@router.delete("/coaches/{coach_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_run_coach(
+    coach_id: int,
+    db: Session = Depends(get_db),
+    user: AdminUser = Depends(require_roles("ADMIN", "OPERATIONS")),
+):
+    coach = db.execute(
+        select(RunCoach).where(RunCoach.run_coach_id == coach_id).with_for_update()
+    ).scalar_one_or_none()
+    if coach is None:
+        raise HTTPException(status_code=404, detail="Coach not found")
+    run = _locked_run(db, coach.run_id)
+    _ensure_inventory_editable(db, run)
+    db.execute(delete(RunBerth).where(RunBerth.run_coach_id == coach_id))
+    record_audit(db, user, "DELETE_COACH", "RUN_COACH", str(coach_id),
+                 {"run_id": run.run_id, "coach_number": coach.coach_number})
+    db.delete(coach)
+    db.commit()
+    return None
+
+
+@router.put("/coaches/{coach_id}/berths")
+def replace_coach_berths(
+    coach_id: int,
+    payload: BerthLayoutReplace,
+    db: Session = Depends(get_db),
+    user: AdminUser = Depends(require_roles("ADMIN", "OPERATIONS")),
+):
+    coach = db.execute(
+        select(RunCoach).where(RunCoach.run_coach_id == coach_id).with_for_update()
+    ).scalar_one_or_none()
+    if coach is None:
+        raise HTTPException(status_code=404, detail="Coach not found")
+    run = _locked_run(db, coach.run_id)
+    _ensure_inventory_editable(db, run)
+    db.execute(delete(RunBerth).where(RunBerth.run_coach_id == coach_id))
+    db.add_all([
+        RunBerth(run_coach_id=coach_id, berth_number=number, berth_type=berth_type)
+        for number, berth_type in enumerate(payload.berth_types, start=1)
+    ])
+    record_audit(db, user, "REPLACE_BERTH_LAYOUT", "RUN_COACH", str(coach_id),
+                 {"run_id": run.run_id, "coach_number": coach.coach_number,
+                  "berth_count": len(payload.berth_types)})
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Berth layout could not be saved") from exc
+    db.refresh(coach)
+    return _coach_response(db, coach)
 
 
 @router.get("/audit")

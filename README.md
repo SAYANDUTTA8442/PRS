@@ -13,6 +13,16 @@ Academic prototype for a railway passenger reservation system.
 
 **Independent academic project:** This repository is not affiliated with, connected to, or authorized by Indian Railways, CRIS or IRCTC. Railway policies, quotas, fares, charting rules and operational integrations are simplified and must be validated before any real-world use.
 
+## Implemented in v0.6
+
+- Controlled train-run lifecycle: SCHEDULED → BOARDING → DEPARTED → ARRIVED, with cancellation before departure
+- Run cancellation atomically cancels bookings and passenger reservations and releases berth occupancy
+- Coach creation, class assignment and coach removal before booking
+- Generated/replaced berth layouts with sequential berth numbering and supported berth-type validation
+- Inventory mutation blocked after bookings exist or the run leaves SCHEDULED
+- Database constraints for lifecycle values and valid berth numbers/types
+- Run-row locking serializes booking creation against lifecycle transitions
+
 ## Implemented in v0.5
 
 - Ordered train route templates with station, arrival/departure time and day-offset validation
@@ -56,7 +66,7 @@ Academic prototype for a railway passenger reservation system.
 
 ## Not yet implemented
 
-Actual payment processing, fare calculation, quota policy, RAC/WL creation and promotion, chart preparation workflow, coach/berth inventory administration, run lifecycle transitions, outbox/event publishing, and a measured 1,000-user benchmark. The initial booking API confirms a prototype reservation without charging payment; do not use it for real ticketing.
+Actual payment processing, fare calculation, quota policy, RAC/WL creation and promotion, chart preparation workflow, outbox/event publishing, and a measured 1,000-user benchmark. The initial booking API confirms a prototype reservation without charging payment; do not use it for real ticketing.
 
 ## Quick start
 
@@ -153,3 +163,13 @@ Availability results are advisory. A berth can be taken after an availability re
 ## Test and performance caveats
 
 The test scaffold includes unit/API contract tests. Full migration execution and database integration/concurrency tests require PostgreSQL. The 1,000-user value is a target configuration, not a performance claim. Benchmark reports must include hardware, user ramp-up, response percentiles, throughput, errors, and database saturation.
+
+
+### Run lifecycle and inventory workflow
+
+- Transition a run with `PATCH /api/v1/admin/runs/{run_id}/status`, using `{"run_status":"BOARDING"}`, then `DEPARTED` and `ARRIVED`. A run may be cancelled from `SCHEDULED` or `BOARDING`; no transition is allowed after `ARRIVED` or `CANCELLED`.
+- Cancellation updates the run's bookings, passenger reservations and berth occupancy in one transaction. Confirmed PNRs become cancelled and their berths are released.
+- Add a coach with `POST /api/v1/admin/runs/{run_id}/coaches`, e.g. `{"coach_number":"S1","class_code":"SL"}`.
+- Generate its layout with `PUT /api/v1/admin/coaches/{coach_id}/berths`, e.g. `{"berth_types":["LB","MB","UB","SL","SU"]}`. Berth numbers are assigned sequentially starting at 1.
+- Supported berth types: `LB`, `MB`, `UB`, `SL`, `SU`, `SIDE_L`, `SIDE_U`, and `SEAT`.
+- Coaches and layouts can be removed/replaced only while the run is `SCHEDULED` and before any booking exists for that run. This prototype deliberately blocks post-booking inventory changes instead of attempting a potentially unsafe reallocation.
