@@ -1,6 +1,8 @@
 import hashlib
 import json
 import secrets
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import Range
@@ -23,6 +25,9 @@ from app.models.entities import (
 from app.schemas import BookingCreate
 from app.observability import request_id_context
 from app.security import legacy_booking_reference_digest
+
+
+INDIA_TZ = ZoneInfo('Asia/Kolkata')
 
 
 class ReservationConflict(Exception):
@@ -71,8 +76,7 @@ def authorize_booking_reference(booking: Booking, supplied_reference: str) -> bo
     candidate = legacy_booking_reference_digest(supplied_reference)
     if not secrets.compare_digest(booking.legacy_booking_reference_hash, candidate):
         return False
-    booking.booking_reference = _new_booking_reference()
-    booking.legacy_booking_reference_hash = None
+    # Keep the keyed verifier so a lost replacement response can be retried.
     return True
 
 
@@ -85,24 +89,8 @@ def authenticate_booking_reference(db: Session, booking: Booking, supplied_refer
     candidate = legacy_booking_reference_digest(supplied_reference)
     if not secrets.compare_digest(booking.legacy_booking_reference_hash, candidate):
         return False
-    replacement = _new_booking_reference()
-    changed = db.execute(
-        update(Booking)
-        .where(
-            Booking.booking_id == booking.booking_id,
-            Booking.legacy_booking_reference_hash == candidate,
-        )
-        .values(
-            booking_reference=replacement,
-            legacy_booking_reference_hash=None,
-        )
-    ).rowcount
-    if changed != 1:
-        db.rollback()
-        db.refresh(booking)
-        return False
-    db.commit()
-    db.refresh(booking)
+    # Retain the keyed verifier. If the response containing the replacement
+    # credential is lost, a retry of the legacy reference returns the same value.
     return True
 
 
@@ -126,7 +114,7 @@ def _passenger_result(db: Session, passenger: BookingPassenger) -> dict:
         select(Reservation).where(Reservation.passenger_id == passenger.passenger_id)
     ).scalar_one_or_none()
     coach_number = berth_number = berth_type = None
-    if reservation and reservation.run_berth_id:
+    if reservation and reservation.reservation_status == "CONFIRMED" and reservation.run_berth_id:
         row = db.execute(
             select(RunCoach.coach_number, RunBerth.berth_number, RunBerth.berth_type)
             .join(RunBerth, RunBerth.run_coach_id == RunCoach.run_coach_id)
@@ -210,7 +198,9 @@ def create_booking(db: Session, run_id: int, payload: BookingCreate, idempotency
                 return booking_result(db, existing)
 
             run = db.execute(
-                select(TrainRun).where(TrainRun.run_id == run_id).with_for_update()
+                select(TrainRun).join(Train, Train.train_id == TrainRun.train_id)
+                .where(TrainRun.run_id == run_id, Train.is_active.is_(True))
+                .with_for_update(of=TrainRun)
             ).scalar_one_or_none()
             if not run or run.run_status != "SCHEDULED":
                 raise InvalidJourney("Train run does not exist or is not open for booking.")
@@ -235,6 +225,9 @@ def create_booking(db: Session, run_id: int, payload: BookingCreate, idempotency
                 raise InvalidJourney(
                     "Source and destination must be valid stops in forward route order."
                 )
+
+            if source.departure_time is None or source.departure_time <= datetime.now(INDIA_TZ):
+                raise InvalidJourney("The selected train has already departed from the source station.")
 
             booking = Booking(
                 pnr=_new_pnr(),
@@ -265,65 +258,46 @@ def create_booking(db: Session, run_id: int, payload: BookingCreate, idempotency
                 db.add(passenger)
                 db.flush()
 
-                candidates = db.execute(
-                    select(RunBerth.run_berth_id, RunBerth.berth_type)
-                    .join(RunCoach, RunCoach.run_coach_id == RunBerth.run_coach_id)
-                    .where(RunCoach.run_id == run_id, RunCoach.class_code == payload.class_code)
-                    .order_by(RunBerth.run_berth_id)
-                ).all()
                 preferred_type = passenger_input.preference
-                if preferred_type and preferred_type != "ANY":
-                    candidates = sorted(candidates, key=lambda row: (row.berth_type != preferred_type, row.run_berth_id))
-
-                allocated = False
-                requested_segment = Range(
-                    source.stop_sequence, destination.stop_sequence, bounds="[)"
-                )
-                for candidate in candidates:
-                    berth_id = candidate.run_berth_id
-                    # Preferred berth types are attempted first; fallback is any free
-                    # berth in the requested class, so preference is not guaranteed.
-                    # Lock the physical berth row. This serializes allocation attempts
-                    # across separate API workers and app instances.
-                    locked_berth = db.execute(
-                        select(RunBerth)
-                        .where(RunBerth.run_berth_id == berth_id)
-                        .with_for_update()
-                    ).scalar_one_or_none()
-                    if not locked_berth:
-                        continue
-
-                    conflict = db.execute(
-                        select(BerthOccupancy.occupancy_id)
-                        .where(
-                            BerthOccupancy.run_berth_id == berth_id,
+                requested_segment = Range(source.stop_sequence, destination.stop_sequence, bounds="[)")
+                free_berth = db.execute(
+                    select(RunBerth.run_berth_id)
+                    .join(RunCoach, RunCoach.run_coach_id == RunBerth.run_coach_id)
+                    .where(
+                        RunCoach.run_id == run_id,
+                        RunCoach.class_code == payload.class_code,
+                        ~select(BerthOccupancy.occupancy_id).where(
+                            BerthOccupancy.run_berth_id == RunBerth.run_berth_id,
                             BerthOccupancy.segment.op("&&")(requested_segment),
-                        )
-                        .limit(1)
-                    ).first()
-                    if conflict:
-                        continue
-
+                        ).exists(),
+                    )
+                    .order_by(
+                        (RunBerth.berth_type != preferred_type).asc()
+                        if preferred_type and preferred_type != "ANY"
+                        else RunBerth.run_berth_id.asc(),
+                        RunBerth.run_berth_id.asc(),
+                    )
+                    .limit(1)
+                    .with_for_update(of=RunBerth)
+                ).scalar_one_or_none()
+                allocated = False
+                if free_berth is not None:
                     reservation = Reservation(
                         passenger_id=passenger.passenger_id,
-                        run_berth_id=berth_id,
+                        run_berth_id=free_berth,
                         reservation_status="CONFIRMED",
                         from_sequence=source.stop_sequence,
                         to_sequence=destination.stop_sequence,
                     )
                     db.add(reservation)
                     db.flush()
-                    db.add(
-                        BerthOccupancy(
-                            reservation_id=reservation.reservation_id,
-                            run_berth_id=berth_id,
-                            segment=requested_segment,
-                        )
-                    )
+                    db.add(BerthOccupancy(
+                        reservation_id=reservation.reservation_id,
+                        run_berth_id=free_berth,
+                        segment=requested_segment,
+                    ))
                     db.flush()
                     allocated = True
-                    break
-
                 if not allocated:
                     raise ReservationConflict(
                         f"No confirmed {payload.class_code} berth is available "
@@ -434,6 +408,7 @@ def cancel_passenger(db: Session, pnr: str, passenger_id: int, booking_reference
             )
         )
         reservation.reservation_status = "CANCELLED"
+        reservation.run_berth_id = None
         passenger.passenger_status = "CANCELLED"
         # SessionLocal disables autoflush; persist the state change before querying
         # for remaining confirmed passengers, otherwise the last cancellation can
