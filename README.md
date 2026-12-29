@@ -13,6 +13,12 @@ Academic prototype for a railway passenger reservation system.
 
 **Independent academic project:** This repository is not affiliated with, connected to, or authorized by Indian Railways, CRIS or IRCTC. Railway policies, quotas, fares, charting rules and operational integrations are simplified and must be validated before any real-world use.
 
+## Implemented in v0.3
+
+- PostgreSQL-backed CI service with migration execution on every push and pull request
+- Real PostgreSQL integration tests for overlapping allocation races, adjacent journey segments, idempotent retries and transaction rollback
+- Database readiness probe at `GET /health/ready`
+
 ## Implemented in v0.2
 
 - PostgreSQL schema and Alembic initial migration
