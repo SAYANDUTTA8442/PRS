@@ -81,8 +81,8 @@ def postgres_scenario():
                 station_id=station.station_id,
                 stop_sequence=index,
                 departure_time=(
-                    datetime.combine(run.journey_date, time(8, 0), tzinfo=india_tz)
-                    if index == 1 else None
+                    datetime.combine(run.journey_date, time(7 + index, 0), tzinfo=india_tz)
+                    if index < 4 else None
                 ),
                 arrival_time=(
                     datetime.combine(run.journey_date, time(11, 30), tzinfo=india_tz)
