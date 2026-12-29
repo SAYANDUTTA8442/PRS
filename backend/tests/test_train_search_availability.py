@@ -7,7 +7,7 @@ from sqlalchemy import delete, select
 from app.core.database import SessionLocal
 from app.main import app
 from app.models.entities import (
-    BerthOccupancy, Booking, BookingPassenger, Reservation, RunBerth,
+    BerthOccupancy, Booking, BookingEvent, BookingPassenger, Reservation, RunBerth,
     RunCoach, RunStop, Station, Train, TrainRun,
 )
 from app.schemas import BookingCreate
@@ -161,6 +161,7 @@ def test_train_search_and_coach_wise_segment_availability():
                 if passenger_ids:
                     cleanup.execute(delete(BookingPassenger).where(BookingPassenger.passenger_id.in_(passenger_ids)))
                 if booking_row_ids:
+                    cleanup.execute(delete(BookingEvent).where(BookingEvent.booking_id.in_(booking_row_ids)))
                     cleanup.execute(delete(Booking).where(Booking.booking_id.in_(booking_row_ids)))
                 coach_ids = cleanup.execute(
                     select(RunCoach.run_coach_id).where(RunCoach.run_id.in_(run_ids))

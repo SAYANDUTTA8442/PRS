@@ -592,7 +592,7 @@ def test_legacy_booking_reference_is_upgraded_once(postgres_scenario):
         )
         booking = db.execute(select(Booking).where(Booking.pnr == created["pnr"])).scalar_one()
         legacy_reference = "RPRS-" + uuid4().hex[:10].upper()
-        booking.booking_reference = legacy_reference
+        booking.booking_reference = "RPRS-" + uuid4().hex.upper()
         booking.legacy_booking_reference_hash = legacy_booking_reference_digest(legacy_reference)
         db.commit()
         db.refresh(booking)
@@ -633,6 +633,7 @@ def test_booking_and_cancellation_events_commit_with_business_changes(postgres_s
             select(BookingEvent).where(BookingEvent.booking_id == booking.booking_id)
         ).scalars().all()
         assert [event.event_type for event in booking_events] == ["BOOKING_CONFIRMED"]
+        db.commit()  # End the read transaction before cancel_passenger opens its transaction.
 
         cancelled = cancel_passenger(db, booking.pnr, passenger.passenger_id, booking.booking_reference)
         assert cancelled["booking_status"] == "CANCELLED"

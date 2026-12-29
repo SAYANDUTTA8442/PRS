@@ -8,7 +8,7 @@ from app.core.config import settings
 from app.core.database import SessionLocal
 from app.main import app
 from app.models.entities import (
-    AdminUser, AuditLog, BerthOccupancy, Booking, BookingPassenger,
+    AdminUser, AuditLog, BerthOccupancy, Booking, BookingEvent, BookingPassenger,
     Reservation, RunBerth, RunCoach, RunStop, Station, Train, TrainRun, TrainStop,
 )
 from app.security import create_access_token, hash_password
@@ -193,6 +193,7 @@ def test_run_lifecycle_coaches_and_berth_inventory(monkeypatch):
                 if passenger_ids:
                     cleanup.execute(delete(BookingPassenger).where(BookingPassenger.passenger_id.in_(passenger_ids)))
                 if booking_ids:
+                    cleanup.execute(delete(BookingEvent).where(BookingEvent.booking_id.in_(booking_ids)))
                     cleanup.execute(delete(Booking).where(Booking.booking_id.in_(booking_ids)))
                 run_coach_ids = cleanup.execute(
                     select(RunCoach.run_coach_id).where(RunCoach.run_id.in_(run_ids))

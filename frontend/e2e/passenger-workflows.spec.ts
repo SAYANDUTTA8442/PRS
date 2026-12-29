@@ -96,7 +96,7 @@ test('passenger can search, book, retrieve history and cancel in Chromium', asyn
   await page.getByRole('button', { name: 'Book berth' }).click()
 
   await expect(page.getByRole('heading', { name: /Electronic ticket · PNR 1234567890/ })).toBeVisible()
-  await expect(page.getByText(reference)).toBeVisible()
+  await expect(page.getByText(reference).first()).toBeVisible()
 
   await page.getByRole('button', { name: 'Load journeys' }).click()
   await expect(page.getByRole('heading', { name: 'Upcoming journeys' })).toBeVisible()
