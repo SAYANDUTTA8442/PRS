@@ -4,7 +4,8 @@ These tests intentionally run against PostgreSQL: SQLite cannot validate
 PostgreSQL INT4RANGE overlap operators, GiST exclusion constraints or row locks.
 """
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 from threading import Barrier
 from uuid import uuid4
 
@@ -69,8 +70,21 @@ def postgres_scenario():
         db.add(run)
         db.flush()
 
+        india_tz = ZoneInfo("Asia/Kolkata")
         db.add_all([
-            RunStop(run_id=run.run_id, station_id=station.station_id, stop_sequence=index)
+            RunStop(
+                run_id=run.run_id,
+                station_id=station.station_id,
+                stop_sequence=index,
+                departure_time=(
+                    datetime.combine(run.journey_date, time(8, 0), tzinfo=india_tz)
+                    if index == 1 else None
+                ),
+                arrival_time=(
+                    datetime.combine(run.journey_date, time(11, 30), tzinfo=india_tz)
+                    if index == 3 else None
+                ),
+            )
             for index, station in enumerate(stations, start=1)
         ])
         coach = RunCoach(run_id=run.run_id, coach_number="S1", class_code="SL")
@@ -155,6 +169,8 @@ def test_same_idempotency_key_replays_same_booking(postgres_scenario):
     assert second["ticket"]["train_name"] == "Integration Test Express"
     assert second["ticket"]["source_code"] == scenario["source_code"]
     assert second["ticket"]["destination_code"] == scenario["destination_code"]
+    assert second["ticket"]["source_departure_time"].strftime("%H:%M") == "08:00"
+    assert second["ticket"]["destination_arrival_time"].strftime("%H:%M") == "11:30"
     assert second["ticket"]["class_code"] == "SL"
     assert second["ticket"]["total_fare"] == "0.00"
     assert second["passengers"][0]["age"] == 28
