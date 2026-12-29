@@ -473,7 +473,7 @@ def transition_run_status(
 
     if target == "CANCELLED":
         booking_ids = db.execute(
-            select(Booking.booking_id).where(Booking.run_id == run_id)
+            select(Booking.booking_id).where(Booking.run_id == run_id, Booking.booking_status != "CANCELLED")
         ).scalars().all()
         passenger_ids = db.execute(
             select(BookingPassenger.passenger_id)

@@ -119,3 +119,56 @@ test('passenger can retrieve a ticket using PNR and booking reference', async ({
   await expect(page.getByRole('heading', { name: /Electronic ticket · PNR 1234567890/ })).toBeVisible()
   await expect(page.getByText('Howrah Junction (HWH) → New Delhi (NDLS)')).toBeVisible()
 })
+
+
+test('definite booking rejection clears the unresolved retry key', async ({ page }) => {
+  await page.route('**/api/v1/**', async route => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (request.method() === 'GET' && url.pathname === '/api/v1/trains/search') {
+      return route.fulfill({ json: [{
+        run_id: 42, train_number: '12345', train_name: 'Demo Express',
+        journey_date: '2027-01-15', departure_time: '2027-01-15T02:30:00Z',
+        arrival_time: '2027-01-15T07:00:00Z', run_status: 'SCHEDULED',
+      }] })
+    }
+    if (request.method() === 'GET' && url.pathname === '/api/v1/runs/42/availability') {
+      return route.fulfill({ json: availability })
+    }
+    if (request.method() === 'POST' && url.pathname === '/api/v1/runs/42/bookings') {
+      return route.fulfill({ status: 409, json: { detail: { code: 'NO_INVENTORY', message: 'No berth available.' } } })
+    }
+    return route.fulfill({ status: 404, json: { detail: 'Unexpected API request' } })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Search trains' }).click()
+  await page.getByRole('button', { name: 'View coach availability' }).click()
+  await page.getByRole('button', { name: 'Book berth' }).click()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  expect(await page.evaluate(() => sessionStorage.getItem('rail-prs-pending-booking-v1'))).toBeNull()
+})
+
+test('history loading preserves a reference throttled by the API', async ({ page }) => {
+  const throttledReference = 'RPRS-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+  await page.addInitScript(({ first, second }) => {
+    localStorage.setItem('rail-prs-booking-references', JSON.stringify([first, second]))
+  }, { first: reference, second: throttledReference })
+  await page.route('**/api/v1/passenger/bookings', async route => {
+    const supplied = route.request().headers()['x-booking-reference']
+    if (supplied === throttledReference) {
+      return route.fulfill({
+        status: 429,
+        headers: { 'Retry-After': '30' },
+        json: { detail: { code: 'RATE_LIMITED', message: 'Too many requests.' } },
+      })
+    }
+    return route.fulfill({ json: [booking] })
+  })
+  await page.goto('/')
+  await page.getByPlaceholder('RPRS booking reference').fill(reference)
+  await page.getByRole('button', { name: 'Load journeys' }).click()
+  await expect(page.getByRole('heading', { name: 'Upcoming journeys' })).toBeVisible()
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('rail-prs-booking-references') || '[]'))
+  expect(stored).toContain(reference)
+  expect(stored).toContain(throttledReference)
+})

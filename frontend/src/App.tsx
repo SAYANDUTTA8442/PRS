@@ -15,6 +15,10 @@ type RunCoach = { run_coach_id: number; run_id: number; coach_number: string; cl
 type Booking = { pnr: string; booking_reference: string; status: string; passenger_count: number; ticket: { train_number: string; train_name: string; journey_date: string; source_code: string; source_name: string; destination_code: string; destination_name: string; source_departure_time: string | null; destination_arrival_time: string | null; class_code: string; total_fare: string; booked_at: string | null }; passengers: { passenger_id: number; passenger_name: string; age: number | null; gender: string | null; preference: string | null; status: string; coach_number?: string; berth_number?: number; berth_type?: string }[] }
 type PendingBookingAttempt = { runId: number; key: string; payload: string }
 
+class ApiError extends Error {
+  constructor(message: string, readonly status: number) { super(message); this.name = 'ApiError' }
+}
+
 const PENDING_BOOKING_STORAGE_KEY = 'rail-prs-pending-booking-v1'
 
 function readPendingBookingAttempt(): PendingBookingAttempt | null {
@@ -66,7 +70,7 @@ export default function App() {
   const [mode, setMode] = useState<'passenger' | 'admin'>('passenger')
   const [from, setFrom] = useState('HWH')
   const [to, setTo] = useState('NDLS')
-  const [date, setDate] = useState('2027-01-15')
+  const [date, setDate] = useState(new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10))
   const [trains, setTrains] = useState<Train[]>([])
   const [selectedRun, setSelectedRun] = useState<number | null>(null)
   const [availability, setAvailability] = useState<Availability | null>(null)
@@ -162,7 +166,7 @@ export default function App() {
       const retryMessage = retryAfter && response.status === 429
         ? (Number.isFinite(Number(retryAfter)) ? ` Retry after ${retryAfter} seconds.` : ` Retry after ${retryAfter}.`)
         : ''
-      throw new Error(`${message}${retryMessage}${requestId ? ` Reference ID: ${requestId}.` : ''}`)
+      throw new ApiError(`${message}${retryMessage}${requestId ? ` Reference ID: ${requestId}.` : ''}`, response.status)
     }
     return data as T
   }
@@ -384,7 +388,13 @@ export default function App() {
       await checkAvailabilityAfterBooking(attempt.runId)
     } catch (e) {
       const reason = e instanceof Error ? e.message : 'Booking request failed.'
-      setMessage(`${reason} The outcome may be uncertain. Retry the exact saved request below; its idempotency key prevents a duplicate booking.`)
+      if (e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408) {
+        setPendingBookingAttempt(null)
+        clearPendingBookingAttempt()
+        setMessage(reason)
+      } else {
+        setMessage(`${reason} The outcome may be uncertain. Retry the exact saved request below; its idempotency key prevents a duplicate booking.`)
+      }
     } finally { setBusy(false) }
   }
 
@@ -451,9 +461,18 @@ export default function App() {
       request<Booking[]>('/api/v1/passenger/bookings', { headers: { 'X-Booking-Reference': reference } }),
     ))
     const batches = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : [])
-    const validReferences = Array.from(new Set(batches.flatMap(batch =>
+    const returnedReferences = Array.from(new Set(batches.flatMap(batch =>
       batch.map(item => item.booking_reference).filter((value): value is string => typeof value === 'string' && value.length >= 15),
     )))
+    const invalidReferences = new Set(results.flatMap((result, index) =>
+      result.status === 'rejected' && result.reason instanceof ApiError && [403, 404].includes(result.reason.status)
+        ? [references[index]] : [],
+    ))
+    const validReferences = Array.from(new Set([
+      ...returnedReferences,
+      ...references.filter((reference, index) =>
+        !invalidReferences.has(reference) && results[index]?.status === 'rejected'),
+    ]))
     if (references.length > 0 && validReferences.length === 0) {
       throw new Error('None of the saved booking references could be verified. Check the reference and try again.')
     }

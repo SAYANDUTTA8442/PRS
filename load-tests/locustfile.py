@@ -1,3 +1,4 @@
+from datetime import date, timedelta
 from locust import HttpUser, task, between
 
 class PassengerSearchUser(HttpUser):
@@ -10,7 +11,7 @@ class PassengerSearchUser(HttpUser):
             params={
                 "from_code": "HWH",
                 "to_code": "NDLS",
-                "journey_date": "2027-01-15",
+                "journey_date": (date.today() + timedelta(days=7)).isoformat(),
             },
             name="/api/v1/trains/search",
         )

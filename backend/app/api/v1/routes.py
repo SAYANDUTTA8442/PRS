@@ -1,4 +1,5 @@
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 from typing import Annotated
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from sqlalchemy import and_, func, select
@@ -14,12 +15,13 @@ from app.schemas import (
     TrainSearchResult,
 )
 from app.services.reservation_service import (
-    CancellationNotAllowed, IdempotencyConflict, InvalidJourney, ReservationConflict,
+    CancellationNotAllowed, DeparturePassed, IdempotencyConflict, InvalidJourney, ReservationConflict,
     authenticate_booking_reference, booking_result, bookings_for_reference,
     cancel_passenger, create_booking,
 )
 
 router = APIRouter()
+INDIA_TZ = ZoneInfo('Asia/Kolkata')
 
 
 @router.get("/trains/search", response_model=list[TrainSearchResult], tags=["Trains"])
@@ -55,6 +57,7 @@ def search_trains(
             TrainRun.run_status == "SCHEDULED",
             src_stop.stop_sequence < dst_stop.stop_sequence,
             Train.is_active.is_(True),
+            src_stop.departure_time > datetime.now(INDIA_TZ),
         )
         .order_by(src_stop.departure_time.asc().nulls_last(), Train.train_number)
     ).all()
@@ -83,8 +86,9 @@ def availability(
     run = db.execute(select(TrainRun).where(TrainRun.run_id == run_id)).scalar_one_or_none()
     if not run:
         raise HTTPException(status_code=404, detail={"code": "RUN_NOT_FOUND"})
-    if run.run_status != "SCHEDULED":
-        raise HTTPException(status_code=409, detail={"code": "RUN_NOT_BOOKABLE", "message": "Availability is only shown for scheduled runs."})
+    train = db.execute(select(Train).where(Train.train_id == run.train_id)).scalar_one_or_none()
+    if run.run_status != "SCHEDULED" or not train or not train.is_active:
+        raise HTTPException(status_code=409, detail={"code": "RUN_NOT_BOOKABLE", "message": "Availability is only shown for active, scheduled runs."})
 
     source = db.execute(
         select(RunStop).join(Station, Station.station_id == RunStop.station_id)
@@ -96,6 +100,8 @@ def availability(
     ).scalar_one_or_none()
     if not source or not destination or source.stop_sequence >= destination.stop_sequence:
         raise HTTPException(status_code=400, detail={"code": "INVALID_JOURNEY_SEGMENT"})
+    if source.departure_time is None or source.departure_time <= datetime.now(INDIA_TZ):
+        raise HTTPException(status_code=409, detail={"code": "DEPARTURE_PASSED", "message": "This train has already departed from the selected source station."})
 
     requested_segment = func.int4range(source.stop_sequence, destination.stop_sequence, "[)")
     conflict = (
@@ -154,6 +160,8 @@ def book_train(
         raise HTTPException(status_code=409, detail={"code": "IDEMPOTENCY_KEY_REUSED", "message": str(exc)}) from exc
     except ReservationConflict as exc:
         raise HTTPException(status_code=409, detail={"code": "NO_INVENTORY", "message": str(exc)}) from exc
+    except DeparturePassed as exc:
+        raise HTTPException(status_code=409, detail={"code": "DEPARTURE_PASSED", "message": str(exc)}) from exc
     except InvalidJourney as exc:
         raise HTTPException(status_code=400, detail={"code": "INVALID_BOOKING", "message": str(exc)}) from exc
 
