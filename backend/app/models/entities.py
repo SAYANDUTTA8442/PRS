@@ -2,7 +2,7 @@ from sqlalchemy import (
     BigInteger, Boolean, CheckConstraint, Date, DateTime, ForeignKey,
     Identity, Integer, Numeric, String, Time, UniqueConstraint, func
 )
-from sqlalchemy.dialects.postgresql import INT4RANGE
+from sqlalchemy.dialects.postgresql import INT4RANGE, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database import Base
 
@@ -150,5 +150,5 @@ class AuditLog(Base):
     action: Mapped[str] = mapped_column(String(40), nullable=False)
     entity_type: Mapped[str] = mapped_column(String(40), nullable=False)
     entity_id: Mapped[str] = mapped_column(String(80), nullable=False)
-    details: Mapped[dict] = mapped_column(__import__("sqlalchemy").JSON, default=dict, nullable=False)
+    details: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
     created_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)

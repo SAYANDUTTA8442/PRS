@@ -13,6 +13,15 @@ Academic prototype for a railway passenger reservation system.
 
 **Independent academic project:** This repository is not affiliated with, connected to, or authorized by Indian Railways, CRIS or IRCTC. Railway policies, quotas, fares, charting rules and operational integrations are simplified and must be validated before any real-world use.
 
+## Implemented in v0.4
+
+- Argon2 password hashing and short-lived signed JWT access tokens
+- Role-based authorization for ADMIN, OPERATIONS and VIEWER roles
+- Environment-driven first-admin bootstrap; no public registration endpoint
+- Protected operational overview and station/train master-data read/create APIs
+- Administrative audit trail for master-data creation
+- Frontend administrator sign-in and live database-backed overview
+
 ## Implemented in v0.3
 
 - PostgreSQL-backed CI service with migration execution on every push and pull request
@@ -36,7 +45,7 @@ Academic prototype for a railway passenger reservation system.
 
 ## Not yet implemented
 
-Real authentication and role enforcement, actual payment processing, fare calculation, quota policy, RAC/WL creation and promotion, chart preparation workflow, admin CRUD, outbox/event publishing, full PostgreSQL concurrency integration tests, and a measured 1,000-user benchmark. The initial booking API confirms a prototype reservation without charging payment; do not use it for real ticketing.
+Actual payment processing, fare calculation, quota policy, RAC/WL creation and promotion, chart preparation workflow, train-run scheduling CRUD, coach/berth inventory administration, outbox/event publishing, and a measured 1,000-user benchmark. The initial booking API confirms a prototype reservation without charging payment; do not use it for real ticketing.
 
 ## Quick start
 
@@ -66,7 +75,7 @@ Run Locust (inside a Python environment with Locust installed):
 locust -f load-tests/locustfile.py --host http://localhost:8000
 ```
 
-## API examples
+## Administration API (v0.4)\n\nThe first administrator is created only through `python -m app.bootstrap_admin`; there is no public signup route. Set `JWT_SECRET_KEY` to a cryptographically random secret (minimum 32 characters) before starting the API. Login at `POST /api/v1/admin/login`; send the returned bearer token to protected routes. Access tokens expire after 30 minutes by default. `ADMIN` can read audit logs and manage master data; `OPERATIONS` can read and create station/train records; `VIEWER` has read-only access.\n\n## API examples
 
 Search:
 
