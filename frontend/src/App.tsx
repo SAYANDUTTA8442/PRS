@@ -303,12 +303,12 @@ export default function App() {
     if (!credential) return
     setBusy(true)
     try {
-      const rows = await request<Booking[]>('/api/v1/passenger/bookings', { headers: { 'X-Booking-Reference': credential } })
+      const refs = Array.from(new Set([credential, ...savedReferences]))
+      const batches = await Promise.all(refs.map(ref => request<Booking[]>('/api/v1/passenger/bookings', { headers: { 'X-Booking-Reference': ref } })))
+      const rows = batches.flat().filter((item, index, all) => all.findIndex(other => other.pnr === item.pnr) === index)
+        .sort((left, right) => right.ticket.journey_date.localeCompare(left.ticket.journey_date))
       setHistory(rows); setHistoryReference(credential)
-      if (!savedReferences.includes(credential)) {
-        const refs = [credential, ...savedReferences]; setSavedReferences(refs)
-        localStorage.setItem('rail-prs-booking-references', JSON.stringify(refs))
-      }
+      setSavedReferences(refs); localStorage.setItem('rail-prs-booking-references', JSON.stringify(refs))
       setMessage(`${rows.length} booking(s) retrieved.`)
     } catch (e) { setMessage(e instanceof Error ? e.message : 'Booking history lookup failed.') }
     finally { setBusy(false) }
