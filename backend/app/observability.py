@@ -36,6 +36,8 @@ class JsonLogFormatter(logging.Formatter):
             value = getattr(record, field, None)
             if value is not None:
                 payload[field] = value
-        if record.exc_info:
-            payload["exception"] = self.formatException(record.exc_info)
+        if record.exc_info and record.exc_info[0] is not None:
+            # Exception messages and tracebacks may embed SQL parameters or
+            # passenger data. Keep only the exception class in structured logs.
+            payload["exception_type"] = record.exc_info[0].__name__
         return json.dumps(payload, separators=(",", ":"), ensure_ascii=False)

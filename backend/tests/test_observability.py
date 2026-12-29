@@ -1,5 +1,6 @@
 import json
 import logging
+import sys
 
 from fastapi.testclient import TestClient
 
@@ -52,3 +53,21 @@ def test_metrics_endpoint_requires_dedicated_token(monkeypatch):
     )
     assert allowed.status_code == 200
     assert "rail_prs_http_requests_total" in allowed.text
+
+
+
+def test_json_formatter_omits_exception_message_and_traceback():
+    try:
+        raise RuntimeError("private passenger data and SQL parameters")
+    except RuntimeError:
+        record = logging.LogRecord(
+            "test", logging.ERROR, __file__, 1, "Database operation failed", (), sys.exc_info()
+        )
+
+    formatted = JsonLogFormatter().format(record)
+    structured = json.loads(formatted)
+
+    assert structured["exception_type"] == "RuntimeError"
+    assert "private passenger data" not in formatted
+    assert "SQL parameters" not in formatted
+    assert "exception" not in structured
