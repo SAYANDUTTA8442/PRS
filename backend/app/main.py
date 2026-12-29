@@ -20,7 +20,7 @@ app.add_middleware(
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "Idempotency-Key", "Authorization"],
+    allow_headers=["Content-Type", "Idempotency-Key", "Authorization", "X-Booking-Reference"],
 )
 app.include_router(router, prefix="/api/v1")
 app.include_router(admin_router, prefix="/api/v1")

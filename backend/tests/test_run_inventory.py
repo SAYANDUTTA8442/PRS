@@ -98,6 +98,7 @@ def test_run_lifecycle_coaches_and_berth_inventory(monkeypatch):
         )
         assert booking.status_code == 201, booking.text
         booking_id = booking.json()["pnr"]
+        booking_reference = booking.json()["booking_reference"]
 
         locked_layout = client.put(
             f"/api/v1/admin/coaches/{coach_id}/berths",
@@ -121,7 +122,10 @@ def test_run_lifecycle_coaches_and_berth_inventory(monkeypatch):
         )
         assert cancelled.status_code == 200
         assert cancelled.json()["run_status"] == "CANCELLED"
-        pnr = client.get(f"/api/v1/bookings/{booking_id}")
+        pnr = client.get(
+            f"/api/v1/bookings/{booking_id}",
+            headers={"X-Booking-Reference": booking_reference},
+        )
         assert pnr.status_code == 200
         assert pnr.json()["status"] == "CANCELLED"
         assert pnr.json()["passengers"][0]["status"] == "CANCELLED"
