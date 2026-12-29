@@ -160,7 +160,7 @@ def book_train(
 @router.get("/bookings/{pnr}", response_model=BookingResponse, tags=["Reservations"])
 def get_booking(
     pnr: str,
-    booking_reference: Annotated[str, Header(alias="X-Booking-Reference", min_length=20, max_length=40)],
+    booking_reference: Annotated[str, Header(alias="X-Booking-Reference", min_length=15, max_length=40)],
     db: Session = Depends(get_db),
 ):
     booking = db.execute(select(Booking).where(Booking.pnr == pnr)).scalar_one_or_none()
@@ -173,7 +173,7 @@ def get_booking(
 
 @router.get("/passenger/bookings", response_model=list[BookingResponse], tags=["Passenger"])
 def passenger_booking_history(
-    booking_reference: Annotated[str, Header(alias="X-Booking-Reference", min_length=20, max_length=40)],
+    booking_reference: Annotated[str, Header(alias="X-Booking-Reference", min_length=15, max_length=40)],
     db: Session = Depends(get_db),
 ):
     bookings = db.execute(
@@ -186,7 +186,7 @@ def passenger_booking_history(
 def cancel_booking_passenger(
     pnr: str,
     passenger_id: int,
-    booking_reference: Annotated[str, Header(alias="X-Booking-Reference", min_length=20, max_length=40)],
+    booking_reference: Annotated[str, Header(alias="X-Booking-Reference", min_length=15, max_length=40)],
     db: Session = Depends(get_db),
 ):
     try:
