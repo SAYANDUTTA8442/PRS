@@ -13,6 +13,16 @@ Academic prototype for a railway passenger reservation system.
 
 **Independent academic project:** This repository is not affiliated with, connected to, or authorized by Indian Railways, CRIS or IRCTC. Railway policies, quotas, fares, charting rules and operational integrations are simplified and must be validated before any real-world use.
 
+## Reliability and operations upgrade
+
+- Passenger-facing API errors distinguish connectivity failures, timeouts, authentication, validation, conflicts and rate limits.
+- Uncertain booking submissions are retained in session storage and retried with the same idempotency key, reducing duplicate-booking risk after a lost response.
+- Booking references are persisted defensively; the ticket warns passengers when browser storage is unavailable.
+- HTTP request logs are JSON structured, include a correlatable request ID, route template, status and duration, and intentionally omit raw paths, query strings and request bodies.
+- PostgreSQL custom-format backups include a SHA-256 checksum; a scratch-database restore verifier and CI restore smoke test check recoverability.
+
+See [the backup and recovery runbook](docs/BACKUP_RECOVERY.md). Backups contain confidential booking data and must be stored encrypted and off-host.
+
 ## Implemented in v0.9.1
 
 - Printable electronic ticket with browser PDF export via the print dialog

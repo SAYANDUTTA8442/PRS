@@ -13,6 +13,40 @@ type RouteStopDraft = { station_id: string; arrival_time: string; departure_time
 type AdminRun = { run_id: number; train_id: number; train_number: string; train_name: string; journey_date: string; run_status: string; stops: { stop_sequence: number; station_code: string; station_name: string; arrival_time: string | null; departure_time: string | null }[] }
 type RunCoach = { run_coach_id: number; run_id: number; coach_number: string; class_code: string; berth_count: number; berths: { run_berth_id: number; berth_number: number; berth_type: string }[] }
 type Booking = { pnr: string; booking_reference: string; status: string; passenger_count: number; ticket: { train_number: string; train_name: string; journey_date: string; source_code: string; source_name: string; destination_code: string; destination_name: string; source_departure_time: string | null; destination_arrival_time: string | null; class_code: string; total_fare: string; booked_at: string | null }; passengers: { passenger_id: number; passenger_name: string; age: number | null; gender: string | null; preference: string | null; status: string; coach_number?: string; berth_number?: number; berth_type?: string }[] }
+type PendingBookingAttempt = { runId: number; key: string; payload: string }
+
+const PENDING_BOOKING_STORAGE_KEY = 'rail-prs-pending-booking-v1'
+
+function readPendingBookingAttempt(): PendingBookingAttempt | null {
+  try {
+    const raw = sessionStorage.getItem(PENDING_BOOKING_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<PendingBookingAttempt>
+    return typeof parsed.runId === 'number' && typeof parsed.key === 'string' && typeof parsed.payload === 'string'
+      ? { runId: parsed.runId, key: parsed.key, payload: parsed.payload }
+      : null
+  } catch { return null }
+}
+
+function readSavedReferences(): string[] {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem('rail-prs-booking-references') || '[]')
+    return Array.isArray(parsed)
+      ? Array.from(new Set(parsed.filter((value): value is string => typeof value === 'string' && value.length >= 15)))
+      : []
+  } catch { return [] }
+}
+
+function persistSavedReferences(references: string[]): boolean {
+  try {
+    localStorage.setItem('rail-prs-booking-references', JSON.stringify(references))
+    return true
+  } catch { return false }
+}
+
+function clearPendingBookingAttempt() {
+  try { sessionStorage.removeItem(PENDING_BOOKING_STORAGE_KEY) } catch { /* Session storage may be disabled. */ }
+}
 
 function indiaTodayKey() {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -42,14 +76,13 @@ export default function App() {
   const [passengerGender, setPassengerGender] = useState('UNDISCLOSED')
   const [berthPreference, setBerthPreference] = useState('ANY')
   const [booking, setBooking] = useState<Booking | null>(null)
+  const [pendingBookingAttempt, setPendingBookingAttempt] = useState<PendingBookingAttempt | null>(() => readPendingBookingAttempt())
   const [lookupPnr, setLookupPnr] = useState('')
   const [historyReference, setHistoryReference] = useState('')
   const [history, setHistory] = useState<Booking[]>(() => {
     try { return [] } catch { return [] }
   })
-  const [savedReferences, setSavedReferences] = useState<string[]>(() => {
-    try { return JSON.parse(localStorage.getItem('rail-prs-booking-references') || '[]') as string[] } catch { return [] }
-  })
+  const [savedReferences, setSavedReferences] = useState<string[]>(() => readSavedReferences())
   const [message, setMessage] = useState('Search a demo train run to begin.')
   const [busy, setBusy] = useState(false)
   const [adminUsername, setAdminUsername] = useState('')
@@ -74,11 +107,62 @@ export default function App() {
   const [berthLayout, setBerthLayout] = useState('LB,MB,UB,SL,SU,SIDE_L,SIDE_U,LB,MB,UB,SL,SU')
 
   async function request<T>(path: string, init?: RequestInit): Promise<T> {
-    const response = await fetch(`${API}${path}`, init)
-    const data = await response.json().catch(() => ({}))
+    const controller = new AbortController()
+    const timeoutId = window.setTimeout(() => controller.abort(), 20000)
+    let response: Response
+    try {
+      response = await fetch(`${API}${path}`, { ...init, signal: controller.signal })
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') {
+        throw new Error('The request timed out. Check your connection and retry.')
+      }
+      throw new Error('The API could not be reached. Check the connection and retry; your current page data has been kept.')
+    } finally {
+      window.clearTimeout(timeoutId)
+    }
+
+    const contentType = response.headers.get('content-type') || ''
+    const raw = await response.text().catch(() => '')
+    let data: any = {}
+    if (raw) {
+      if (contentType.includes('application/json')) {
+        try { data = JSON.parse(raw) } catch {
+          if (response.ok) {
+            const requestId = response.headers.get('X-Request-ID')
+            throw new Error(`The API returned an unreadable success response. Retry safely if this was a booking.${requestId ? ` Reference ID: ${requestId}.` : ''}`)
+          }
+          data = { detail: 'The API returned an unreadable error response.' }
+        }
+      } else {
+        data = { detail: raw.slice(0, 300) }
+      }
+    }
     if (!response.ok) {
-      const detail = typeof data?.detail === 'string' ? data.detail : data?.detail?.message || data?.detail?.code
-      throw new Error(detail || `Request failed (${response.status})`)
+      const detail = typeof data?.detail === 'string'
+        ? data.detail
+        : Array.isArray(data?.detail)
+          ? data.detail.map((item: { msg?: string }) => item.msg).filter(Boolean).join('; ')
+          : data?.detail?.message || data?.detail?.code
+      const generic: Record<number, string> = {
+        400: 'The request was rejected.',
+        401: 'Authentication is missing or has expired. Sign in again.',
+        403: 'You do not have permission to perform this action.',
+        404: 'The requested booking or resource could not be found.',
+        409: 'The data changed or conflicts with the current booking state. Refresh and review before retrying.',
+        422: 'Some submitted details are invalid. Review the fields and try again.',
+        429: 'Too many requests were sent. Wait briefly before retrying.',
+        500: 'The service encountered an internal error. Keep your reference and try again.',
+        502: 'The API is temporarily unavailable. Try again shortly.',
+        503: 'The service is temporarily unavailable. Try again shortly.',
+      }
+      const message = response.status >= 500 ? (generic[response.status] || 'The service is temporarily unavailable.')
+        : (detail || generic[response.status] || `Request failed (HTTP ${response.status}).`)
+      const retryAfter = response.headers.get('Retry-After')
+      const requestId = response.headers.get('X-Request-ID')
+      const retryMessage = retryAfter && response.status === 429
+        ? (Number.isFinite(Number(retryAfter)) ? ` Retry after ${retryAfter} seconds.` : ` Retry after ${retryAfter}.`)
+        : ''
+      throw new Error(`${message}${retryMessage}${requestId ? ` Reference ID: ${requestId}.` : ''}`)
     }
     return data as T
   }
@@ -258,7 +342,7 @@ export default function App() {
   }
 
   async function search() {
-    setBusy(true); setBooking(null); setSelectedRun(null); setAvailability(null); setMessage('Searching…')
+    setBusy(true); setBooking(null); setSelectedRun(null); setAvailability(null); setTrains([]); setMessage('Searching…')
     try {
       const q = new URLSearchParams({ from_code: from, to_code: to, journey_date: date })
       const data = await request<Train[]>(`/api/v1/trains/search?${q}`)
@@ -279,23 +363,62 @@ export default function App() {
     finally { setBusy(false) }
   }
 
-  async function book() {
-    if (!selectedRun) return
-    setBusy(true); setMessage('Allocating berth transactionally…')
+  async function submitBookingAttempt(attempt: PendingBookingAttempt) {
+    setBusy(true); setMessage('Submitting booking with a protected retry key…')
     try {
-      const key = crypto.randomUUID()
-      const result = await request<Booking>(`/api/v1/runs/${selectedRun}/bookings`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
-        body: JSON.stringify({ source_code: from, destination_code: to, class_code: selectedClass, passengers: [{ name: passengerName, age: passengerAge ? Number(passengerAge) : null, gender: passengerGender, preference: berthPreference }] }),
+      const result = await request<Booking>(`/api/v1/runs/${attempt.runId}/bookings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': attempt.key },
+        body: attempt.payload,
       })
       setBooking(result)
       const refs = Array.from(new Set([result.booking_reference, ...savedReferences]))
-      setSavedReferences(refs); localStorage.setItem('rail-prs-booking-references', JSON.stringify(refs))
+      setSavedReferences(refs)
+      const stored = persistSavedReferences(refs)
       setHistoryReference(result.booking_reference)
-      setMessage('Prototype reservation confirmed. No payment was collected.')
-      await checkAvailabilityAfterBooking(selectedRun)
-    } catch (e) { setMessage(e instanceof Error ? e.message : 'Booking failed.') }
-    finally { setBusy(false) }
+      setPendingBookingAttempt(null)
+      clearPendingBookingAttempt()
+      setMessage(stored
+        ? 'Prototype reservation confirmed. No payment was collected.'
+        : 'Reservation confirmed, but this browser could not save its reference. Copy the booking reference from the ticket and keep it safe.')
+      await checkAvailabilityAfterBooking(attempt.runId)
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : 'Booking request failed.'
+      setMessage(`${reason} The outcome may be uncertain. Retry the exact saved request below; its idempotency key prevents a duplicate booking.`)
+    } finally { setBusy(false) }
+  }
+
+  async function book() {
+    if (!selectedRun) return
+    const payload = JSON.stringify({
+      source_code: from,
+      destination_code: to,
+      class_code: selectedClass,
+      passengers: [{ name: passengerName, age: passengerAge ? Number(passengerAge) : null, gender: passengerGender, preference: berthPreference }],
+    })
+    let attempt = pendingBookingAttempt
+    if (attempt && (attempt.runId !== selectedRun || attempt.payload !== payload)) {
+      setMessage('A previous booking request is still awaiting confirmation. Use the saved retry action above before starting a different booking.')
+      return
+    }
+    if (!attempt) {
+      attempt = { runId: selectedRun, key: crypto.randomUUID(), payload }
+      setPendingBookingAttempt(attempt)
+      try { sessionStorage.setItem(PENDING_BOOKING_STORAGE_KEY, JSON.stringify(attempt)) } catch { /* The in-memory retry remains available until this page is closed. */ }
+    }
+    await submitBookingAttempt(attempt)
+  }
+
+  async function retryPendingBooking() {
+    if (pendingBookingAttempt) await submitBookingAttempt(pendingBookingAttempt)
+  }
+
+  function discardPendingBooking() {
+    const confirmed = window.confirm('Discard this unresolved booking retry? Do this only after confirming that no booking was created. Otherwise a new request could create a duplicate.')
+    if (!confirmed) return
+    setPendingBookingAttempt(null)
+    clearPendingBookingAttempt()
+    setMessage('The unresolved retry was discarded. Verify your booking history before submitting another booking.')
   }
 
   async function checkAvailabilityAfterBooking(runId: number) {
@@ -339,8 +462,10 @@ export default function App() {
       const { rows, validReferences } = await fetchHistoryRows(refs)
       setHistory(rows); setHistoryReference(credential)
       setSavedReferences(validReferences)
-      localStorage.setItem('rail-prs-booking-references', JSON.stringify(validReferences))
-      setMessage(`${rows.length} booking(s) retrieved from ${validReferences.length} valid reference(s).`)
+      const stored = persistSavedReferences(validReferences)
+      setMessage(stored
+        ? `${rows.length} booking(s) retrieved from ${validReferences.length} valid reference(s).`
+        : `${rows.length} booking(s) retrieved, but browser storage is unavailable. Keep your private booking reference safe.`)
     } catch (e) { setMessage(e instanceof Error ? e.message : 'Booking history lookup failed.') }
     finally { setBusy(false) }
   }
@@ -348,12 +473,28 @@ export default function App() {
   async function cancel(passengerId: number) {
     if (!booking) return
     if (!window.confirm(`Cancel ${booking.passengers.find(p => p.passenger_id === passengerId)?.passenger_name || 'this passenger'}? This releases the allocated berth.`)) return
+    const currentBooking = booking
     setBusy(true)
     try {
-      const currentBooking = booking
-      await request(`/api/v1/bookings/${currentBooking.pnr}/passengers/${passengerId}`, {
-        method: 'DELETE', headers: { 'X-Booking-Reference': currentBooking.booking_reference },
+      const cancellation = await request<{ booking_status: string; reservation_status: string }>(
+        `/api/v1/bookings/${currentBooking.pnr}/passengers/${passengerId}`,
+        { method: 'DELETE', headers: { 'X-Booking-Reference': currentBooking.booking_reference } },
+      )
+      setBooking({
+        ...currentBooking,
+        status: cancellation.booking_status,
+        passengers: currentBooking.passengers.map(passenger => passenger.passenger_id === passengerId
+          ? { ...passenger, status: cancellation.reservation_status }
+          : passenger),
       })
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : 'Cancellation request failed.'
+      setMessage(`${reason} The cancellation may have completed if the connection was lost. Retry is safe; the server treats repeated cancellation as idempotent.`)
+      setBusy(false)
+      return
+    }
+
+    try {
       const refs = Array.from(new Set([currentBooking.booking_reference, ...savedReferences]))
       const [updatedBooking, historyResult] = await Promise.all([
         request<Booking>(`/api/v1/bookings/${currentBooking.pnr}`, { headers: { 'X-Booking-Reference': currentBooking.booking_reference } }),
@@ -362,10 +503,14 @@ export default function App() {
       setBooking(updatedBooking)
       setHistory(historyResult.rows)
       setSavedReferences(historyResult.validReferences)
-      localStorage.setItem('rail-prs-booking-references', JSON.stringify(historyResult.validReferences))
-      setMessage('Passenger reservation cancelled. All saved-reference journeys have been refreshed.')
-    } catch (e) { setMessage(e instanceof Error ? e.message : 'Cancellation failed.') }
-    finally { setBusy(false) }
+      const stored = persistSavedReferences(historyResult.validReferences)
+      setMessage(stored
+        ? 'Passenger reservation cancelled. The ticket and all saved-reference journeys are up to date.'
+        : 'Passenger reservation cancelled and displayed data refreshed, but browser storage is unavailable. Keep your private booking references safe.')
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : 'Refresh failed.'
+      setMessage(`Cancellation completed, but the updated ticket/history could not be loaded: ${reason} Use Load journeys to refresh; do not submit another cancellation.`)
+    } finally { setBusy(false) }
   }
 
   const canOperate = adminUser?.role === 'ADMIN' || adminUser?.role === 'OPERATIONS'
@@ -378,12 +523,13 @@ export default function App() {
     <main>
       <section className="hero"><p className="eyebrow">ACADEMIC PROTOTYPE · v0.9</p><h1>{mode === 'passenger' ? 'Plan your next journey.' : 'Train operations control.'}</h1><p>{mode === 'passenger' ? 'Search trains, check segment availability and make a prototype reservation.' : 'Manage route templates, run lifecycle, coach composition and berth inventory.'}</p></section>
       {mode === 'passenger' ? <>
+        {pendingBookingAttempt && <section className="panel recovery-banner" role="alert"><div><strong>Booking confirmation needs attention</strong><p>A previous request may have reached the server even though this browser did not receive its confirmation. Retry the exact request with the same key before submitting another booking.</p></div><div className="recovery-actions"><button className="primary" onClick={retryPendingBooking} disabled={busy}>{busy ? 'Checking…' : 'Retry previous booking'}</button><button className="secondary" onClick={discardPendingBooking} disabled={busy}>Discard only after verification</button></div></section>}
         <section className="panel"><h2>Find trains</h2><div className="fields">
           <label>From station code<input value={from} onChange={e => setFrom(e.target.value.toUpperCase())} maxLength={10}/></label>
           <label>To station code<input value={to} onChange={e => setTo(e.target.value.toUpperCase())} maxLength={10}/></label>
           <label>Journey date<input type="date" value={date} onChange={e => setDate(e.target.value)}/></label>
           <button className="primary" onClick={search} disabled={busy || !from.trim() || !to.trim() || !date || from.trim() === to.trim()}>{busy ? 'Working…' : 'Search trains'}</button>
-        </div><p className="message">{message}</p>
+        </div><p className="message" role="status" aria-live="polite">{message}</p>
           {trains.map(t => <article className="train search-result" key={t.run_id}><div><strong>{t.train_number} · {t.train_name}</strong><small>Run #{t.run_id} · {t.journey_date} · {t.departure_time ? new Date(t.departure_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Departure TBD'} → {t.arrival_time ? new Date(t.arrival_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Arrival TBD'}</small></div><button className="secondary" onClick={() => checkAvailability(t.run_id)} disabled={busy}>View coach availability</button></article>)}
         </section>
         {selectedRun !== null && <section className="panel subpanel"><h2>Coach-wise berth availability</h2>{availability && <>
