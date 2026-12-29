@@ -100,6 +100,21 @@ def test_run_lifecycle_coaches_and_berth_inventory(monkeypatch):
         booking_id = booking.json()["pnr"]
         booking_reference = booking.json()["booking_reference"]
 
+        guarded_booking = client.post(
+            f"/api/v1/runs/{run_one}/bookings",
+            headers={"Idempotency-Key": f"inventory-guard-{suffix}"},
+            json={
+                "source_code": f"I{suffix}1",
+                "destination_code": f"I{suffix}2",
+                "class_code": "SL",
+                "passengers": [{"name": "Cancellation Guard Passenger", "age": 26}],
+            },
+        )
+        assert guarded_booking.status_code == 201, guarded_booking.text
+        guarded_pnr = guarded_booking.json()["pnr"]
+        guarded_reference = guarded_booking.json()["booking_reference"]
+        guarded_passenger_id = guarded_booking.json()["passengers"][0]["passenger_id"]
+
         locked_layout = client.put(
             f"/api/v1/admin/coaches/{coach_id}/berths",
             headers=headers,
@@ -115,6 +130,14 @@ def test_run_lifecycle_coaches_and_berth_inventory(monkeypatch):
             json={"run_status": "BOARDING"},
         )
         assert boarding.status_code == 200
+
+        blocked_passenger_cancel = client.delete(
+            f"/api/v1/bookings/{guarded_pnr}/passengers/{guarded_passenger_id}",
+            headers={"X-Booking-Reference": guarded_reference},
+        )
+        assert blocked_passenger_cancel.status_code == 409, blocked_passenger_cancel.text
+        assert blocked_passenger_cancel.json()["detail"]["code"] == "CANCELLATION_NOT_ALLOWED"
+
         cancelled = client.patch(
             f"/api/v1/admin/runs/{run_one}/status",
             headers=headers,
