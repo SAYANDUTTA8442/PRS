@@ -120,12 +120,12 @@ def postgres_scenario():
         cleanup.close()
 
 
-def payload(source: str, destination: str, passenger_name: str = "Test Passenger"):
+def payload(source: str, destination: str, passenger_name: str = "Test Passenger", preference: str | None = None):
     return BookingCreate(
         source_code=source,
         destination_code=destination,
         class_code="SL",
-        passengers=[{"name": passenger_name, "age": 28}],
+        passengers=[{"name": passenger_name, "age": 28, "gender": "FEMALE", "preference": preference}],
     )
 
 
@@ -147,7 +147,17 @@ def test_same_idempotency_key_replays_same_booking(postgres_scenario):
         second_db.close()
 
     assert first["pnr"] == second["pnr"]
+    assert first["booking_reference"] == second["booking_reference"]
+    assert first["pnr"].isdigit() and len(first["pnr"]) == 10
+    assert first["booking_reference"].startswith("RPRS-")
     assert second["passenger_count"] == 1
+    assert second["ticket"]["train_name"] == "Integration Test Express"
+    assert second["ticket"]["source_code"] == scenario["source_code"]
+    assert second["ticket"]["destination_code"] == scenario["destination_code"]
+    assert second["ticket"]["class_code"] == "SL"
+    assert second["ticket"]["total_fare"] == "0.00"
+    assert second["passengers"][0]["age"] == 28
+    assert second["passengers"][0]["gender"] == "FEMALE"
 
 
 def test_reusing_idempotency_key_with_changed_payload_conflicts(postgres_scenario):
@@ -175,6 +185,24 @@ def test_reusing_idempotency_key_with_changed_payload_conflicts(postgres_scenari
             )
     finally:
         second_db.close()
+
+
+def test_preferred_berth_is_returned_in_ticket_details(postgres_scenario):
+    scenario = postgres_scenario
+    db = SessionLocal()
+    try:
+        result = create_booking(
+            db,
+            scenario["run_id"],
+            payload(scenario["source_code"], scenario["destination_code"], "Preference Passenger", "LB"),
+            f"preference-{uuid4().hex}",
+        )
+        passenger = result["passengers"][0]
+        assert passenger["preference"] == "LB"
+        assert passenger["berth_type"] == "LB"
+        assert passenger["status"] == "CONFIRMED"
+    finally:
+        db.close()
 
 
 def test_adjacent_segments_can_reuse_same_berth(postgres_scenario):
