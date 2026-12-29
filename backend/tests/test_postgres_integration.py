@@ -14,8 +14,11 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import Range
 from sqlalchemy.exc import IntegrityError
 
+from app.api.v1.admin import transition_run_status
 from app.core.database import SessionLocal
 from app.models.entities import (
+    AdminUser,
+    AuditLog,
     BerthOccupancy,
     Booking,
     BookingEvent,
@@ -28,7 +31,7 @@ from app.models.entities import (
     Train,
     TrainRun,
 )
-from app.schemas import BookingCreate
+from app.schemas import BookingCreate, RunStatusUpdate
 from app.security import legacy_booking_reference_digest
 from app.services.reservation_service import (
     CancellationNotAllowed,
@@ -641,4 +644,51 @@ def test_booking_and_cancellation_events_commit_with_business_changes(postgres_s
         ).scalars().all()
         assert event_types == ["BOOKING_CONFIRMED", "PASSENGER_CANCELLED", "BOOKING_CANCELLED"]
     finally:
+        db.close()
+
+
+
+def test_admin_cancelling_train_run_records_booking_event(postgres_scenario):
+    scenario = postgres_scenario
+    db = SessionLocal()
+    admin = AdminUser(
+        username=f"audit-{uuid4().hex[:12]}",
+        password_hash="not-used-by-direct-service-test",
+        role="ADMIN",
+        is_active=True,
+    )
+    try:
+        booked = create_booking(
+            db,
+            scenario["run_id"],
+            payload(scenario["source_code"], scenario["destination_code"], "Run Cancellation Passenger"),
+            f"admin-run-cancel-{uuid4().hex}",
+        )
+        db.add(admin)
+        db.flush()
+
+        result = transition_run_status(
+            scenario["run_id"],
+            RunStatusUpdate(run_status="CANCELLED"),
+            db,
+            admin,
+        )
+        assert result["run_status"] == "CANCELLED"
+
+        booking = db.execute(select(Booking).where(Booking.pnr == booked["pnr"])).scalar_one()
+        assert booking.booking_status == "CANCELLED"
+        event = db.execute(
+            select(BookingEvent).where(
+                BookingEvent.booking_id == booking.booking_id,
+                BookingEvent.event_type == "BOOKING_CANCELLED",
+                BookingEvent.actor_type == "ADMIN",
+            )
+        ).scalar_one()
+        assert event.details == {"reason": "train_run_cancelled", "run_id": scenario["run_id"]}
+        assert event.request_id is None
+    finally:
+        if admin.user_id:
+            db.execute(delete(AuditLog).where(AuditLog.actor_user_id == admin.user_id))
+            db.delete(admin)
+            db.commit()
         db.close()

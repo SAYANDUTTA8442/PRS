@@ -27,8 +27,21 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     env:
       DATABASE_URL: postgresql+psycopg://railprs:railprs-ci-password@localhost:5432/railprs
+      RATE_LIMIT_REDIS_URL: redis://localhost:6379/0
+      BOOKING_REFERENCE_PEPPER: ci-only-booking-reference-pepper-32chars-minimum
+      JWT_SECRET_KEY: ci-only-jwt-secret-key-at-least-thirty-two-bytes
+      METRICS_TOKEN: ci-only-metrics-token-at-least-thirty-two-chars
       PYTHONPATH: ${{ github.workspace }}/backend
     defaults:
       run:

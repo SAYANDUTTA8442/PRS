@@ -43,7 +43,7 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Idempotency-Key", "Authorization", "X-Booking-Reference", "X-Request-ID"],
-    expose_headers=["X-Request-ID"],
+    expose_headers=["X-Request-ID", "Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining"],
 )
 app.include_router(router, prefix="/api/v1")
 app.include_router(admin_router, prefix="/api/v1")

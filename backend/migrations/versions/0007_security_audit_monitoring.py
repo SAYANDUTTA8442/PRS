@@ -31,7 +31,7 @@ def upgrade():
     rows = bind.execute(
         sa.text(
             "SELECT booking_id, booking_reference FROM bookings "
-            "WHERE length(booking_reference) < 40 ORDER BY booking_id"
+            "WHERE length(booking_reference) <= 20 ORDER BY booking_id"
         )
     ).all()
     for booking_id, old_reference in rows:

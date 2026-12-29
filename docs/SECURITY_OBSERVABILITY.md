@@ -38,7 +38,7 @@ The read endpoint `GET /api/v1/admin/booking-events` is restricted to ADMIN. Cur
 
 - `BOOKING_CONFIRMED`
 - `PASSENGER_CANCELLED`
-- `BOOKING_CANCELLED` (when the final confirmed passenger is cancelled)
+- `BOOKING_CANCELLED` (when the final confirmed passenger is cancelled, or an ADMIN cancels the train run)
 
 This is an append-only application event history for the current prototype, not a tamper-proof compliance ledger. Restrict database write access and include this table in backups.
 

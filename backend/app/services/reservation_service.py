@@ -413,6 +413,7 @@ def cancel_passenger(db: Session, pnr: str, passenger_id: int, booking_reference
                 "passenger_id": passenger_id,
                 "reservation_status": "CANCELLED",
                 "booking_status": booking.booking_status,
+                "booking_reference": booking.booking_reference,
             }
 
         if run.run_status != "SCHEDULED":

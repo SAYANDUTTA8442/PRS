@@ -21,6 +21,7 @@ from app.schemas import (
     TrainCreate, TrainResult, RunStatusUpdate, RunCoachCreate, BerthLayoutReplace,
 )
 from app.security import create_access_token, decode_access_token, verify_password
+from app.observability import request_id_context
 
 router = APIRouter(prefix="/admin", tags=["Administration"])
 bearer = HTTPBearer(auto_error=False)
@@ -498,6 +499,17 @@ def transition_run_status(
                 update(Booking).where(Booking.booking_id.in_(booking_ids))
                 .values(booking_status="CANCELLED")
             )
+            request_id = request_id_context.get()
+            db.add_all([
+                BookingEvent(
+                    booking_id=booking_id,
+                    event_type="BOOKING_CANCELLED",
+                    actor_type="ADMIN",
+                    request_id=request_id if request_id != "-" else None,
+                    details={"reason": "train_run_cancelled", "run_id": run_id},
+                )
+                for booking_id in booking_ids
+            ])
 
     run.run_status = target
     record_audit(db, user, "TRANSITION_RUN", "TRAIN_RUN", str(run_id), {"from": current, "to": target})

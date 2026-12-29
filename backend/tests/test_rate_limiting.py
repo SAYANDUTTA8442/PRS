@@ -1,3 +1,4 @@
+import hashlib
 import redis
 from fastapi.testclient import TestClient
 from redis.exceptions import ConnectionError as RedisConnectionError
@@ -7,10 +8,11 @@ from app.main import app
 from app.rate_limiting import rate_limit_policy
 
 
-def _flush_rate_limit_store():
+def _clear_test_bucket():
     client = redis.Redis.from_url(settings.rate_limit_redis_url)
     try:
-        client.flushdb()
+        key = "railprs:ratelimit:v1:booking-read:" + hashlib.sha256(b"testclient").hexdigest()
+        client.delete(key)
     finally:
         client.close()
 
@@ -25,7 +27,7 @@ def test_rate_limit_policy_covers_sensitive_endpoints():
 
 def test_pnr_endpoint_returns_429_after_configured_limit(monkeypatch):
     monkeypatch.setattr(settings, "rate_limit_pnr_per_minute", 1)
-    _flush_rate_limit_store()
+    _clear_test_bucket()
     try:
         client = TestClient(app)
         headers = {"X-Booking-Reference": "RPRS-" + "A" * 32}
@@ -37,7 +39,7 @@ def test_pnr_endpoint_returns_429_after_configured_limit(monkeypatch):
         assert int(second.headers["Retry-After"]) >= 1
         assert second.headers["X-RateLimit-Remaining"] == "0"
     finally:
-        _flush_rate_limit_store()
+        _clear_test_bucket()
 
 
 def test_protected_endpoint_fails_closed_when_redis_is_unavailable(monkeypatch):
