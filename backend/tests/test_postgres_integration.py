@@ -602,9 +602,12 @@ def test_legacy_booking_reference_is_upgraded_once(postgres_scenario):
         assert upgraded.startswith("RPRS-")
         assert len(upgraded) == 37
         assert upgraded != legacy_reference
-        assert booking.legacy_booking_reference_hash is None
+        assert booking.legacy_booking_reference_hash is not None
 
-        assert authenticate_booking_reference(db, booking, legacy_reference) is False
+        # A lost response must not consume the legacy verifier; retries return
+        # the same upgraded credential instead of locking out the passenger.
+        assert authenticate_booking_reference(db, booking, legacy_reference) is True
+        assert booking.booking_reference == upgraded
         assert authenticate_booking_reference(db, booking, upgraded) is True
         events = db.execute(
             select(BookingEvent).where(BookingEvent.booking_id == booking.booking_id)
