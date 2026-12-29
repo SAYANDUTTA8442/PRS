@@ -158,10 +158,16 @@ def book_train(
 
 
 @router.get("/bookings/{pnr}", response_model=BookingResponse, tags=["Reservations"])
-def get_booking(pnr: str, db: Session = Depends(get_db)):
+def get_booking(
+    pnr: str,
+    booking_reference: Annotated[str, Header(alias="X-Booking-Reference", min_length=20, max_length=40)],
+    db: Session = Depends(get_db),
+):
     booking = db.execute(select(Booking).where(Booking.pnr == pnr)).scalar_one_or_none()
     if not booking:
         raise HTTPException(status_code=404, detail={"code": "PNR_NOT_FOUND"})
+    if not __import__("secrets").compare_digest(booking.booking_reference, booking_reference):
+        raise HTTPException(status_code=403, detail={"code": "BOOKING_ACCESS_DENIED"})
     return booking_result(db, booking)
 
 

@@ -293,7 +293,10 @@ export default function App() {
 
   async function lookup() {
     setBusy(true); setBooking(null)
-    try { setBooking(await request<Booking>(`/api/v1/bookings/${encodeURIComponent(lookupPnr.trim())}`)); setMessage('PNR retrieved.') }
+    try {
+      if (historyReference.trim().length < 20) throw new Error('Enter the private booking reference in the passenger dashboard first.')
+      setBooking(await request<Booking>(`/api/v1/bookings/${encodeURIComponent(lookupPnr.trim())}`, { headers: { 'X-Booking-Reference': historyReference.trim() } })); setMessage('PNR retrieved.')
+    }
     catch (e) { setMessage(e instanceof Error ? e.message : 'PNR lookup failed.') }
     finally { setBusy(false) }
   }
@@ -320,7 +323,7 @@ export default function App() {
     setBusy(true)
     try {
       await request(`/api/v1/bookings/${booking.pnr}/passengers/${passengerId}`, { method: 'DELETE', headers: { 'X-Booking-Reference': booking.booking_reference } })
-      setBooking(await request<Booking>(`/api/v1/bookings/${booking.pnr}`))
+      setBooking(await request<Booking>(`/api/v1/bookings/${booking.pnr}`, { headers: { 'X-Booking-Reference': booking.booking_reference } }))
       setHistory(await request<Booking[]>('/api/v1/passenger/bookings', { headers: { 'X-Booking-Reference': booking.booking_reference } }))
       setMessage('Passenger reservation cancelled and berth released.')
     } catch (e) { setMessage(e instanceof Error ? e.message : 'Cancellation failed.') }
