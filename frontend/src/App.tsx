@@ -92,7 +92,7 @@ export default function App() {
       <nav><button className={mode === 'passenger' ? 'active' : ''} onClick={() => setMode('passenger')}>Passenger</button><button className={mode === 'admin' ? 'active' : ''} onClick={() => setMode('admin')}>Admin</button></nav>
     </header>
     <main>
-      <section className="hero"><p className="eyebrow">ACADEMIC PROTOTYPE · v0.2</p><h1>{mode === 'passenger' ? 'Plan your next journey.' : 'Operations overview.'}</h1><p>{mode === 'passenger' ? 'Search trains, check segment availability and make a prototype reservation.' : 'Administrative workspace. Protected admin operations are not enabled in this academic milestone.'}</p></section>
+      <section className="hero"><p className="eyebrow">ACADEMIC PROTOTYPE · v0.3</p><h1>{mode === 'passenger' ? 'Plan your next journey.' : 'Operations overview.'}</h1><p>{mode === 'passenger' ? 'Search trains, check segment availability and make a prototype reservation.' : 'Administrative workspace. Protected admin operations are not enabled in this academic milestone.'}</p></section>
       {mode === 'passenger' ? <>
         <section className="panel"><h2>Find trains</h2><div className="fields">
           <label>From station code<input value={from} onChange={e => setFrom(e.target.value.toUpperCase())} maxLength={10}/></label>
