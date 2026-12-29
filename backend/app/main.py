@@ -9,9 +9,9 @@ from app.core.config import settings
 
 app = FastAPI(
     title=settings.app_name,
-    version="0.4.0",
+    version="0.5.0",
     description=(
-        "Academic railway passenger reservation prototype with authenticated administration. "
+        "Academic railway passenger reservation prototype with authenticated route and schedule administration. "
         "Not an official Indian Railways service."
     ),
 )
@@ -19,7 +19,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
     allow_credentials=False,
-    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Idempotency-Key", "Authorization"],
 )
 app.include_router(router, prefix="/api/v1")
@@ -28,7 +28,7 @@ app.include_router(admin_router, prefix="/api/v1")
 
 @app.get("/health", tags=["Operations"])
 def health():
-    return {"status": "ok", "service": "rail-prs-api", "version": "0.4.0"}
+    return {"status": "ok", "service": "rail-prs-api", "version": "0.5.0"}
 
 
 @app.get("/health/ready", tags=["Operations"])
@@ -39,4 +39,4 @@ def readiness():
             connection.execute(text("SELECT 1"))
     except SQLAlchemyError as exc:
         raise HTTPException(status_code=503, detail="Database unavailable") from exc
-    return {"status": "ready", "database": "ok", "version": "0.4.0"}
+    return {"status": "ready", "database": "ok", "version": "0.5.0"}

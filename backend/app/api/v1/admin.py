@@ -1,20 +1,29 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, time as dt_time, timedelta, timezone
 from typing import Annotated
+from zoneinfo import ZoneInfo
 
 import jwt
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.models.entities import AdminUser, AuditLog, Booking, Station, Train, TrainRun
-from app.schemas import AdminLogin, AdminToken, AdminUserResult, StationCreate, StationResult, TrainCreate, TrainResult
+from app.models.entities import (
+    AdminUser, AuditLog, Booking, RunStop, Station, Train, TrainRun, TrainStop,
+)
+from app.schemas import (
+    AdminLogin, AdminToken, AdminTrainRunResult, AdminUserResult,
+    RouteStopInput, RouteStopsReplace, StationCreate, StationResult,
+    TrainCreate, TrainResult,
+)
 from app.security import create_access_token, decode_access_token, verify_password
 
 router = APIRouter(prefix="/admin", tags=["Administration"])
 bearer = HTTPBearer(auto_error=False)
+INDIA_TZ = ZoneInfo("Asia/Kolkata")
 
 
 def current_admin(
@@ -149,6 +158,244 @@ def create_train(
         db.rollback()
         raise HTTPException(status_code=409, detail="Train number already exists or data is invalid")
     return train
+
+
+def _route_stops_response(db: Session, train_id: int):
+    rows = db.execute(
+        select(TrainStop, Station)
+        .join(Station, Station.station_id == TrainStop.station_id)
+        .where(TrainStop.train_id == train_id)
+        .order_by(TrainStop.stop_sequence)
+    ).all()
+    return [
+        {
+            "stop_sequence": stop.stop_sequence,
+            "station_id": station.station_id,
+            "station_code": station.station_code,
+            "station_name": station.station_name,
+            "arrival_time": stop.arrival_time,
+            "departure_time": stop.departure_time,
+            "day_offset": stop.day_offset,
+        }
+        for stop, station in rows
+    ]
+
+
+def _validate_route_stops(db: Session, stops: list[RouteStopInput]):
+    if len(stops) < 2:
+        raise HTTPException(status_code=422, detail="A route must contain at least two stops")
+    if [item.stop_sequence for item in stops] != list(range(1, len(stops) + 1)):
+        raise HTTPException(status_code=422, detail="Stop sequence must be consecutive and start at 1")
+    station_ids = [item.station_id for item in stops]
+    if len(set(station_ids)) != len(station_ids):
+        raise HTTPException(status_code=422, detail="A station may appear only once in a train route")
+    active_ids = set(db.execute(
+        select(Station.station_id).where(
+            Station.station_id.in_(station_ids),
+            Station.is_active.is_(True),
+        )
+    ).scalars().all())
+    if active_ids != set(station_ids):
+        raise HTTPException(status_code=422, detail="Every route stop must reference an active station")
+    if stops[0].departure_time is None:
+        raise HTTPException(status_code=422, detail="The origin stop requires a departure time")
+    if stops[-1].arrival_time is None:
+        raise HTTPException(status_code=422, detail="The terminal stop requires an arrival time")
+
+    previous_event = None
+    for stop in stops:
+        if stop.arrival_time is None and stop.departure_time is None:
+            raise HTTPException(status_code=422, detail="Each stop requires an arrival or departure time")
+        day = stop.day_offset
+        arrival = (
+            datetime.combine(date(2000, 1, 1) + timedelta(days=day), stop.arrival_time).replace(tzinfo=INDIA_TZ)
+            if stop.arrival_time is not None else None
+        )
+        departure = (
+            datetime.combine(date(2000, 1, 1) + timedelta(days=day), stop.departure_time).replace(tzinfo=INDIA_TZ)
+            if stop.departure_time is not None else None
+        )
+        if arrival is not None and departure is not None and departure < arrival:
+            raise HTTPException(status_code=422, detail=f"Departure precedes arrival at stop {stop.stop_sequence}")
+        first_event = arrival or departure
+        last_event = departure or arrival
+        if previous_event is not None and first_event < previous_event:
+            raise HTTPException(status_code=422, detail=f"Timetable moves backwards at stop {stop.stop_sequence}")
+        previous_event = last_event
+
+
+def _run_datetime(journey_date: date, day_offset: int, value: dt_time | None):
+    if value is None:
+        return None
+    local_date = journey_date + timedelta(days=day_offset)
+    return datetime.combine(local_date, value).replace(tzinfo=INDIA_TZ)
+
+
+def _run_response(db: Session, run: TrainRun, train: Train):
+    rows = db.execute(
+        select(RunStop, Station)
+        .join(Station, Station.station_id == RunStop.station_id)
+        .where(RunStop.run_id == run.run_id)
+        .order_by(RunStop.stop_sequence)
+    ).all()
+    return {
+        "run_id": run.run_id,
+        "train_id": train.train_id,
+        "train_number": train.train_number,
+        "train_name": train.train_name,
+        "journey_date": run.journey_date,
+        "run_status": run.run_status,
+        "stops": [
+            {
+                "stop_sequence": stop.stop_sequence,
+                "station_id": station.station_id,
+                "station_code": station.station_code,
+                "station_name": station.station_name,
+                "arrival_time": stop.arrival_time.astimezone(INDIA_TZ) if stop.arrival_time is not None else None,
+                "departure_time": stop.departure_time.astimezone(INDIA_TZ) if stop.departure_time is not None else None,
+            }
+            for stop, station in rows
+        ],
+    }
+
+
+@router.get("/trains/{train_id}/stops")
+def get_train_route(
+    train_id: int,
+    db: Session = Depends(get_db),
+    user: AdminUser = Depends(require_roles("ADMIN", "OPERATIONS", "VIEWER")),
+):
+    if db.get(Train, train_id) is None:
+        raise HTTPException(status_code=404, detail="Train not found")
+    return _route_stops_response(db, train_id)
+
+
+@router.put("/trains/{train_id}/stops")
+def replace_train_route(
+    train_id: int,
+    payload: RouteStopsReplace,
+    db: Session = Depends(get_db),
+    user: AdminUser = Depends(require_roles("ADMIN", "OPERATIONS")),
+):
+    # Lock the train row so route edits cannot race with run creation.
+    train = db.execute(select(Train).where(Train.train_id == train_id).with_for_update()).scalar_one_or_none()
+    if train is None:
+        raise HTTPException(status_code=404, detail="Train not found")
+    if not train.is_active:
+        raise HTTPException(status_code=409, detail="Inactive trains cannot have their routes changed")
+    if db.execute(select(TrainRun.run_id).where(TrainRun.train_id == train_id).limit(1)).first():
+        raise HTTPException(status_code=409, detail="Route templates are immutable after the first dated run is created")
+    _validate_route_stops(db, payload.stops)
+
+    db.execute(TrainStop.__table__.delete().where(TrainStop.train_id == train_id))
+    db.add_all([
+        TrainStop(
+            train_id=train_id,
+            station_id=item.station_id,
+            stop_sequence=item.stop_sequence,
+            arrival_time=item.arrival_time,
+            departure_time=item.departure_time,
+            day_offset=item.day_offset,
+        )
+        for item in payload.stops
+    ])
+    try:
+        record_audit(
+            db, user, "REPLACE_ROUTE", "TRAIN", str(train_id),
+            {"stop_count": len(payload.stops), "station_ids": [item.station_id for item in payload.stops]},
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Route could not be saved")
+    return _route_stops_response(db, train_id)
+
+
+@router.get("/runs", response_model=list[AdminTrainRunResult])
+def list_train_runs(
+    journey_date: date | None = Query(default=None),
+    db: Session = Depends(get_db),
+    user: AdminUser = Depends(require_roles("ADMIN", "OPERATIONS", "VIEWER")),
+):
+    stmt = select(TrainRun, Train).join(Train, Train.train_id == TrainRun.train_id)
+    if journey_date is not None:
+        stmt = stmt.where(TrainRun.journey_date == journey_date)
+    rows = db.execute(stmt.order_by(TrainRun.journey_date.desc(), Train.train_number).limit(100)).all()
+    return [_run_response(db, run, train) for run, train in rows]
+
+
+@router.get("/runs/{run_id}", response_model=AdminTrainRunResult)
+def get_train_run(
+    run_id: int,
+    db: Session = Depends(get_db),
+    user: AdminUser = Depends(require_roles("ADMIN", "OPERATIONS", "VIEWER")),
+):
+    row = db.execute(
+        select(TrainRun, Train)
+        .join(Train, Train.train_id == TrainRun.train_id)
+        .where(TrainRun.run_id == run_id)
+    ).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Train run not found")
+    return _run_response(db, row[0], row[1])
+
+
+@router.post("/runs", response_model=AdminTrainRunResult, status_code=status.HTTP_201_CREATED)
+def create_train_run(
+    payload: TrainRunCreate,
+    db: Session = Depends(get_db),
+    user: AdminUser = Depends(require_roles("ADMIN", "OPERATIONS")),
+):
+    if payload.journey_date < date.today():
+        raise HTTPException(status_code=422, detail="Journey date cannot be in the past")
+    # The same lock used by route replacement makes the template snapshot atomic.
+    train = db.execute(
+        select(Train).where(Train.train_id == payload.train_id).with_for_update()
+    ).scalar_one_or_none()
+    if train is None:
+        raise HTTPException(status_code=404, detail="Train not found")
+    if not train.is_active:
+        raise HTTPException(status_code=409, detail="Inactive trains cannot be scheduled")
+    if db.execute(
+        select(TrainRun.run_id).where(
+            TrainRun.train_id == payload.train_id,
+            TrainRun.journey_date == payload.journey_date,
+        )
+    ).first():
+        raise HTTPException(status_code=409, detail="A run for this train and date already exists")
+
+    template = db.execute(
+        select(TrainStop).where(TrainStop.train_id == payload.train_id).order_by(TrainStop.stop_sequence)
+    ).scalars().all()
+    if len(template) < 2:
+        raise HTTPException(status_code=409, detail="Configure a route with at least two stops before scheduling")
+    run = TrainRun(train_id=train.train_id, journey_date=payload.journey_date, run_status="SCHEDULED")
+    db.add(run)
+    try:
+        db.flush()
+        db.add_all([
+            RunStop(
+                run_id=run.run_id,
+                station_id=stop.station_id,
+                stop_sequence=stop.stop_sequence,
+                arrival_time=_run_datetime(payload.journey_date, stop.day_offset, stop.arrival_time),
+                departure_time=_run_datetime(payload.journey_date, stop.day_offset, stop.departure_time),
+            )
+            for stop in template
+        ])
+        record_audit(
+            db, user, "SCHEDULE_RUN", "TRAIN_RUN", str(run.run_id),
+            {"train_id": train.train_id, "journey_date": payload.journey_date.isoformat(), "stop_count": len(template)},
+        )
+        db.commit()
+        db.refresh(run)
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="A run for this train and date already exists or the schedule is invalid") from exc
+    except Exception:
+        db.rollback()
+        raise
+    return _run_response(db, run, train)
 
 
 @router.get("/audit")

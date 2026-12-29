@@ -5,6 +5,11 @@ type Train = { run_id: number; train_number: string; train_name: string; journey
 type Availability = { total_berths: number; available_berths: number; class_code: string }
 type AdminOverview = { stations: number; active_stations: number; trains: number; active_trains: number; scheduled_runs: number; bookings: number }
 type AdminUser = { username: string; role: string }
+type AdminStation = { station_id: number; station_code: string; station_name: string; is_active: boolean }
+type AdminTrain = { train_id: number; train_number: string; train_name: string; is_active: boolean }
+type RouteStop = { station_id: number; station_code: string; station_name: string; stop_sequence: number; arrival_time: string | null; departure_time: string | null; day_offset: number }
+type RouteStopDraft = { station_id: string; arrival_time: string; departure_time: string; day_offset: string }
+type AdminRun = { run_id: number; train_id: number; train_number: string; train_name: string; journey_date: string; run_status: string; stops: { stop_sequence: number; station_code: string; station_name: string; arrival_time: string | null; departure_time: string | null }[] }
 type Booking = { pnr: string; status: string; passenger_count: number; passengers: { passenger_id: number; passenger_name: string; status: string; coach_number?: string; berth_number?: number; berth_type?: string }[] }
 
 export default function App() {
@@ -26,12 +31,54 @@ export default function App() {
   const [adminToken, setAdminToken] = useState('')
   const [adminUser, setAdminUser] = useState<AdminUser | null>(null)
   const [adminOverview, setAdminOverview] = useState<AdminOverview | null>(null)
+  const [adminStations, setAdminStations] = useState<AdminStation[]>([])
+  const [adminTrains, setAdminTrains] = useState<AdminTrain[]>([])
+  const [adminRuns, setAdminRuns] = useState<AdminRun[]>([])
+  const [routeTrainId, setRouteTrainId] = useState('')
+  const [routeStops, setRouteStops] = useState<RouteStopDraft[]>([])
+  const [runTrainId, setRunTrainId] = useState('')
+  const [runDate, setRunDate] = useState('2027-01-15')
+  const [newTrainNumber, setNewTrainNumber] = useState('')
+  const [newTrainName, setNewTrainName] = useState('')
+  const [newTrainType, setNewTrainType] = useState('')
 
   async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const response = await fetch(`${API}${path}`, init)
     const data = await response.json().catch(() => ({}))
-    if (!response.ok) throw new Error(data?.detail?.message || data?.detail?.code || `Request failed (${response.status})`)
+    if (!response.ok) {
+      const detail = typeof data?.detail === 'string' ? data.detail : data?.detail?.message || data?.detail?.code
+      throw new Error(detail || `Request failed (${response.status})`)
+    }
     return data as T
+  }
+
+  function authHeaders(token = adminToken) {
+    return { Authorization: `Bearer ${token}` }
+  }
+
+  async function loadRoute(trainId: string, token = adminToken) {
+    if (!trainId) { setRouteStops([]); return }
+    const rows = await request<RouteStop[]>(`/api/v1/admin/trains/${trainId}/stops`, { headers: authHeaders(token) })
+    setRouteStops(rows.map(row => ({
+      station_id: String(row.station_id),
+      arrival_time: row.arrival_time?.slice(0, 5) || '',
+      departure_time: row.departure_time?.slice(0, 5) || '',
+      day_offset: String(row.day_offset),
+    })))
+  }
+
+  async function loadAdminWorkspace(token: string) {
+    const headers = authHeaders(token)
+    const [overview, stations, trains, runs] = await Promise.all([
+      request<AdminOverview>('/api/v1/admin/overview', { headers }),
+      request<AdminStation[]>('/api/v1/admin/stations', { headers }),
+      request<AdminTrain[]>('/api/v1/admin/trains', { headers }),
+      request<AdminRun[]>('/api/v1/admin/runs', { headers }),
+    ])
+    setAdminOverview(overview); setAdminStations(stations); setAdminTrains(trains); setAdminRuns(runs)
+    const firstTrain = trains[0] ? String(trains[0].train_id) : ''
+    setRouteTrainId(firstTrain); setRunTrainId(firstTrain)
+    await loadRoute(firstTrain, token)
   }
 
   async function adminLogin() {
@@ -42,15 +89,82 @@ export default function App() {
         body: JSON.stringify({ username: adminUsername, password: adminPassword }),
       })
       setAdminToken(result.access_token); setAdminUser(result.user); setAdminPassword('')
-      const overview = await request<AdminOverview>('/api/v1/admin/overview', { headers: { Authorization: `Bearer ${result.access_token}` } })
-      setAdminOverview(overview); setMessage('Authenticated. Operational data loaded.')
+      await loadAdminWorkspace(result.access_token)
+      setMessage('Authenticated. Route and train-run controls are ready.')
     } catch (e) { setMessage(e instanceof Error ? e.message : 'Admin login failed.') }
     finally { setBusy(false) }
   }
 
   function adminLogout() {
-    setAdminToken(''); setAdminUser(null); setAdminOverview(null); setAdminPassword('')
-    setMessage('Signed out of the administration workspace.')
+    setAdminToken(''); setAdminUser(null); setAdminOverview(null)
+    setAdminStations([]); setAdminTrains([]); setAdminRuns([]); setRouteStops([])
+    setAdminPassword(''); setMessage('Signed out of the administration workspace.')
+  }
+
+  async function changeRouteTrain(trainId: string) {
+    setRouteTrainId(trainId)
+    setBusy(true)
+    try { await loadRoute(trainId); setMessage('Route template loaded.') }
+    catch (e) { setMessage(e instanceof Error ? e.message : 'Unable to load route.') }
+    finally { setBusy(false) }
+  }
+
+  function updateRouteStop(index: number, field: keyof RouteStopDraft, value: string) {
+    setRouteStops(current => current.map((stop, i) => i === index ? { ...stop, [field]: value } : stop))
+  }
+
+  async function saveRoute() {
+    setBusy(true); setMessage('Validating and saving route template…')
+    try {
+      const payload = {
+        stops: routeStops.map((stop, index) => ({
+          station_id: Number(stop.station_id),
+          stop_sequence: index + 1,
+          arrival_time: stop.arrival_time || null,
+          departure_time: stop.departure_time || null,
+          day_offset: Number(stop.day_offset || 0),
+        })),
+      }
+      const saved = await request<RouteStop[]>(`/api/v1/admin/trains/${routeTrainId}/stops`, {
+        method: 'PUT', headers: { ...authHeaders(), 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+      })
+      setRouteStops(saved.map(row => ({
+        station_id: String(row.station_id), arrival_time: row.arrival_time?.slice(0, 5) || '',
+        departure_time: row.departure_time?.slice(0, 5) || '', day_offset: String(row.day_offset),
+      })))
+      setMessage(`Route saved with ${saved.length} ordered stops.`)
+    } catch (e) { setMessage(e instanceof Error ? e.message : 'Route save failed.') }
+    finally { setBusy(false) }
+  }
+
+  async function createTrain() {
+    setBusy(true); setMessage('Creating train master record…')
+    try {
+      const created = await request<AdminTrain>('/api/v1/admin/trains', {
+        method: 'POST', headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ train_number: newTrainNumber.trim(), train_name: newTrainName.trim(), train_type: newTrainType.trim() || null }),
+      })
+      setAdminTrains(current => [...current, created].sort((a, b) => a.train_number.localeCompare(b.train_number)))
+      setRouteTrainId(String(created.train_id)); setRunTrainId(String(created.train_id)); setRouteStops([])
+      setNewTrainNumber(''); setNewTrainName(''); setNewTrainType('')
+      setAdminOverview(current => current ? { ...current, trains: current.trains + 1, active_trains: current.active_trains + 1 } : current)
+      setMessage('Train created. Configure its route before scheduling a run.')
+    } catch (e) { setMessage(e instanceof Error ? e.message : 'Train creation failed.') }
+    finally { setBusy(false) }
+  }
+
+  async function scheduleRun() {
+    setBusy(true); setMessage('Creating dated train run from the route snapshot…')
+    try {
+      const created = await request<AdminRun>('/api/v1/admin/runs', {
+        method: 'POST', headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ train_id: Number(runTrainId), journey_date: runDate }),
+      })
+      setAdminRuns(current => [created, ...current.filter(run => run.run_id !== created.run_id)])
+      setAdminOverview(current => current ? { ...current, scheduled_runs: current.scheduled_runs + 1 } : current)
+      setMessage(`Run #${created.run_id} scheduled with ${created.stops.length} stops.`)
+    } catch (e) { setMessage(e instanceof Error ? e.message : 'Train scheduling failed.') }
+    finally { setBusy(false) }
   }
 
   async function search() {
@@ -58,7 +172,7 @@ export default function App() {
     try {
       const q = new URLSearchParams({ from_code: from, to_code: to, journey_date: date })
       const data = await request<Train[]>(`/api/v1/trains/search?${q}`)
-      setTrains(data); setMessage(data.length ? `${data.length} train run(s) found.` : 'No matching train runs. Check the demo seed data.')
+      setTrains(data); setMessage(data.length ? `${data.length} train run(s) found.` : 'No matching train runs. Check the route and schedule configuration.')
     } catch (e) { setMessage(e instanceof Error ? e.message : 'Unable to reach API.') }
     finally { setBusy(false) }
   }
@@ -113,12 +227,15 @@ export default function App() {
     finally { setBusy(false) }
   }
 
+  const canOperate = adminUser?.role === 'ADMIN' || adminUser?.role === 'OPERATIONS'
+  const routeLocked = adminRuns.some(run => run.train_id === Number(routeTrainId))
+
   return <div className="shell">
     <header className="topbar"><div className="brand"><div className="mark">R</div><div><strong>RAIL-PRS</strong><small>Passenger Reservation System</small></div></div>
       <nav><button className={mode === 'passenger' ? 'active' : ''} onClick={() => setMode('passenger')}>Passenger</button><button className={mode === 'admin' ? 'active' : ''} onClick={() => setMode('admin')}>Admin</button></nav>
     </header>
     <main>
-      <section className="hero"><p className="eyebrow">ACADEMIC PROTOTYPE · v0.4</p><h1>{mode === 'passenger' ? 'Plan your next journey.' : 'Operations overview.'}</h1><p>{mode === 'passenger' ? 'Search trains, check segment availability and make a prototype reservation.' : 'Administrative workspace. Protected admin operations are not enabled in this academic milestone.'}</p></section>
+      <section className="hero"><p className="eyebrow">ACADEMIC PROTOTYPE · v0.5</p><h1>{mode === 'passenger' ? 'Plan your next journey.' : 'Route and schedule operations.'}</h1><p>{mode === 'passenger' ? 'Search trains, check segment availability and make a prototype reservation.' : 'Configure ordered train routes and create dated train runs from protected operations controls.'}</p></section>
       {mode === 'passenger' ? <>
         <section className="panel"><h2>Find trains</h2><div className="fields">
           <label>From station code<input value={from} onChange={e => setFrom(e.target.value.toUpperCase())} maxLength={10}/></label>
@@ -149,7 +266,41 @@ export default function App() {
             <div><strong>{adminOverview.scheduled_runs}</strong><small>Scheduled runs</small></div>
             <div><strong>{adminOverview.bookings}</strong><small>Bookings</small></div>
           </div>}
-          <p className="note">Master-data APIs are protected by role-based access. Station and train creation is available to ADMIN and OPERATIONS roles; audit-log access is ADMIN-only.</p>
+          <section className="ops-section">
+            <div className="section-heading"><div><h3>Route management</h3><p>Maintain the ordered station path and its timetable.</p></div></div>
+            {adminTrains.length === 0 || adminStations.length < 2 ? <p className="note">Add at least one train and two active stations before configuring routes.</p> : <>
+              <label>Train<select value={routeTrainId} onChange={e => changeRouteTrain(e.target.value)}>{adminTrains.map(train => <option key={train.train_id} value={train.train_id}>{train.train_number} · {train.train_name}</option>)}</select></label>
+              {canOperate && <div className="create-train-form"><label>New train number<input value={newTrainNumber} onChange={e => setNewTrainNumber(e.target.value.toUpperCase())} maxLength={10} /></label><label>Train name<input value={newTrainName} onChange={e => setNewTrainName(e.target.value)} maxLength={150} /></label><label>Train type (optional)<input value={newTrainType} onChange={e => setNewTrainType(e.target.value)} maxLength={50} /></label><button className="secondary" onClick={createTrain} disabled={busy || newTrainNumber.trim().length < 1 || newTrainName.trim().length < 2}>Add train</button></div>}
+              <div className="route-editor">
+                {routeStops.map((stop, index) => <div className="route-row" key={index}>
+                  <div className="route-row-title"><strong>Stop {index + 1}</strong><button className="text-button" onClick={() => setRouteStops(current => current.filter((_, i) => i !== index))} disabled={!canOperate || routeLocked || busy}>Remove</button></div>
+                  <label>Station<select value={stop.station_id} onChange={e => updateRouteStop(index, 'station_id', e.target.value)} disabled={!canOperate || routeLocked || busy}><option value="">Select station</option>{adminStations.filter(station => station.is_active).map(station => <option key={station.station_id} value={station.station_id}>{station.station_code} · {station.station_name}</option>)}</select></label>
+                  <div className="route-time-grid">
+                    <label>Arrival<input type="time" value={stop.arrival_time} onChange={e => updateRouteStop(index, 'arrival_time', e.target.value)} disabled={!canOperate || routeLocked || busy}/></label>
+                    <label>Departure<input type="time" value={stop.departure_time} onChange={e => updateRouteStop(index, 'departure_time', e.target.value)} disabled={!canOperate || routeLocked || busy}/></label>
+                    <label>Day offset<input type="number" min="0" max="7" value={stop.day_offset} onChange={e => updateRouteStop(index, 'day_offset', e.target.value)} disabled={!canOperate || routeLocked || busy}/></label>
+                  </div>
+                </div>)}
+              </div>
+              {canOperate && <div className="button-row"><button className="secondary" onClick={() => setRouteStops(current => [...current, { station_id: '', arrival_time: '', departure_time: '', day_offset: '0' }])} disabled={busy || routeLocked}>Add stop</button><button className="primary" onClick={saveRoute} disabled={busy || routeLocked || !routeTrainId || routeStops.length < 2 || routeStops.some(stop => !stop.station_id)}>Save route template</button></div>}
+              <p className="note">Origin requires a departure; terminal requires an arrival. Intermediate stops may have both. Times are interpreted in Asia/Kolkata. {routeLocked ? 'This route is locked because a dated run already exists.' : 'The route will lock after its first dated run is created.'}</p>
+            </>}
+          </section>
+          <section className="ops-section">
+            <div className="section-heading"><div><h3>Train scheduling</h3><p>Create an operational run from a saved route template.</p></div></div>
+            {adminTrains.length === 0 ? <p className="note">No trains available to schedule.</p> : <div className="schedule-form">
+              <label>Train<select value={runTrainId} onChange={e => setRunTrainId(e.target.value)} disabled={!canOperate || routeLocked || busy}>{adminTrains.map(train => <option key={train.train_id} value={train.train_id}>{train.train_number} · {train.train_name}</option>)}</select></label>
+              <label>Journey date<input type="date" value={runDate} onChange={e => setRunDate(e.target.value)} disabled={!canOperate || routeLocked || busy}/></label>
+              {canOperate && <button className="primary" onClick={scheduleRun} disabled={busy || !runTrainId || !runDate}>Create train run</button>}
+            </div>}
+            <div className="run-list"><h4>Recent scheduled runs</h4>
+              {adminRuns.length === 0 ? <p className="note">No train runs have been scheduled yet.</p> : adminRuns.map(run => <article className="run-card" key={run.run_id}>
+                <div><strong>{run.train_number} · {run.train_name}</strong><small>Run #{run.run_id} · {run.journey_date} · {run.stops.length} stops</small></div><span className="pill">{run.run_status}</span>
+                <p>{run.stops.map(stop => stop.station_code).join(' → ')}</p>
+              </article>)}
+            </div>
+          </section>
+          <p className="note">Route edits and run creation require ADMIN or OPERATIONS. VIEWER accounts can inspect route and schedule data only. All changes are audited.</p>
         </div>}
         <p className="message">{message}</p>
       </section>}

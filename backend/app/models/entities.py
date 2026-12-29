@@ -31,6 +31,8 @@ class TrainStop(Base):
     __table_args__ = (
         UniqueConstraint("train_id", "stop_sequence"),
         UniqueConstraint("train_id", "station_id"),
+        CheckConstraint("stop_sequence >= 1", name="ck_train_stops_sequence_positive"),
+        CheckConstraint("day_offset >= 0 AND day_offset <= 7", name="ck_train_stops_day_offset_range"),
     )
     stop_id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
     train_id: Mapped[int] = mapped_column(ForeignKey("trains.train_id"), nullable=False)

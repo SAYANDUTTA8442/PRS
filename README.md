@@ -13,6 +13,17 @@ Academic prototype for a railway passenger reservation system.
 
 **Independent academic project:** This repository is not affiliated with, connected to, or authorized by Indian Railways, CRIS or IRCTC. Railway policies, quotas, fares, charting rules and operational integrations are simplified and must be validated before any real-world use.
 
+## Implemented in v0.5
+
+- Ordered train route templates with station, arrival/departure time and day-offset validation
+- Route replacement protected by role-based access and audit logging
+- Route templates become immutable after the first dated run, preventing changes from silently rewriting operational schedules
+- Dated train-run creation from a route template, using Asia/Kolkata timestamps
+- Each train run receives an independent stop-time snapshot
+- Admin APIs to list and inspect scheduled runs
+- PostgreSQL constraints for positive stop sequence and bounded day offsets
+- Admin workspace screens for route editing and run scheduling
+
 ## Implemented in v0.4
 
 - Argon2 password hashing and short-lived signed JWT access tokens
@@ -45,7 +56,7 @@ Academic prototype for a railway passenger reservation system.
 
 ## Not yet implemented
 
-Actual payment processing, fare calculation, quota policy, RAC/WL creation and promotion, chart preparation workflow, train-run scheduling CRUD, coach/berth inventory administration, outbox/event publishing, and a measured 1,000-user benchmark. The initial booking API confirms a prototype reservation without charging payment; do not use it for real ticketing.
+Actual payment processing, fare calculation, quota policy, RAC/WL creation and promotion, chart preparation workflow, coach/berth inventory administration, run lifecycle transitions, outbox/event publishing, and a measured 1,000-user benchmark. The initial booking API confirms a prototype reservation without charging payment; do not use it for real ticketing.
 
 ## Quick start
 
@@ -56,7 +67,11 @@ cp .env.example .env
 docker compose up --build -d
 docker compose exec api alembic upgrade head
 docker compose exec api python -m app.seed
+# Set a strong password; the command does not create an account if one already exists.
+docker compose exec -e ADMIN_BOOTSTRAP_USERNAME=admin -e ADMIN_BOOTSTRAP_PASSWORD='replace-with-a-strong-password' api python -m app.bootstrap_admin
 ```
+
+Set a unique, cryptographically random `JWT_SECRET_KEY` in `.env` before starting the API. The demo seed creates a sample route and a dated run; that sample route is intentionally locked. Use **Add train** in the admin workspace to create a train whose route you can configure.
 
 Open:
 - Passenger/Admin UI: http://localhost:5173
@@ -75,9 +90,18 @@ Run Locust (inside a Python environment with Locust installed):
 locust -f load-tests/locustfile.py --host http://localhost:8000
 ```
 
-## Administration API (v0.4)
+## Administration API
 
-The first administrator is created only through `python -m app.bootstrap_admin`; there is no public signup route. Set `JWT_SECRET_KEY` to a cryptographically random secret (minimum 32 characters) before starting the API. Login at `POST /api/v1/admin/login`; send the returned bearer token to protected routes. Access tokens expire after 30 minutes by default. `ADMIN` can read audit logs and manage master data; `OPERATIONS` can read and create station/train records; `VIEWER` has read-only access.
+The first administrator is created only through `python -m app.bootstrap_admin`; there is no public signup route. Set `JWT_SECRET_KEY` to a cryptographically random secret (minimum 32 characters) before starting the API. Login at `POST /api/v1/admin/login`; send the returned bearer token to protected routes. Access tokens expire after 30 minutes by default. `ADMIN` and `OPERATIONS` can edit routes and schedule runs; `VIEWER` has read-only access.
+
+### Route and schedule workflow
+
+1. Create stations and a train using the admin master-data endpoints.
+2. Set the ordered route with `PUT /api/v1/admin/trains/{train_id}/stops`. The first stop needs a departure time, the final stop needs an arrival time, and all events must be chronological. `day_offset` is relative to the journey date in India Standard Time.
+3. Schedule a dated run with `POST /api/v1/admin/runs` and JSON body `{"train_id": 1, "journey_date": "2027-01-15"}`.
+4. Inspect runs with `GET /api/v1/admin/runs` or `GET /api/v1/admin/runs/{run_id}`.
+
+Route templates are frozen once the first run is created for that train. Existing and future runs therefore retain their own stop snapshots even if route versioning is added later.
 
 ## API examples
 

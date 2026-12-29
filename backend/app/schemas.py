@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, time
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
@@ -112,3 +112,39 @@ class TrainResult(BaseModel):
     train_type: str | None
     is_active: bool
     model_config = ConfigDict(from_attributes=True)
+
+
+class RouteStopInput(BaseModel):
+    station_id: int = Field(gt=0)
+    stop_sequence: int = Field(ge=1)
+    arrival_time: time | None = None
+    departure_time: time | None = None
+    day_offset: int = Field(default=0, ge=0, le=7)
+
+
+class RouteStopsReplace(BaseModel):
+    stops: list[RouteStopInput] = Field(min_length=2, max_length=100)
+
+
+class TrainRunCreate(BaseModel):
+    train_id: int = Field(gt=0)
+    journey_date: date
+
+
+class AdminRunStopResult(BaseModel):
+    stop_sequence: int
+    station_id: int
+    station_code: str
+    station_name: str
+    arrival_time: datetime | None = None
+    departure_time: datetime | None = None
+
+
+class AdminTrainRunResult(BaseModel):
+    run_id: int
+    train_id: int
+    train_number: str
+    train_name: str
+    journey_date: date
+    run_status: str
+    stops: list[AdminRunStopResult]
