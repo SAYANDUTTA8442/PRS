@@ -93,6 +93,20 @@ def booking_result(db: Session, booking: Booking) -> dict:
         .join(Station, Station.station_id == booking.source_station_id)
         .where(TrainRun.run_id == booking.run_id)
     ).one()
+    source_schedule = db.execute(
+        select(RunStop.departure_time)
+        .where(
+            RunStop.run_id == booking.run_id,
+            RunStop.station_id == booking.source_station_id,
+        )
+    ).scalar_one_or_none()
+    destination_schedule = db.execute(
+        select(RunStop.arrival_time)
+        .where(
+            RunStop.run_id == booking.run_id,
+            RunStop.station_id == booking.destination_station_id,
+        )
+    ).scalar_one_or_none()
     destination = db.execute(select(Station.station_code, Station.station_name).where(Station.station_id == booking.destination_station_id)).one()
     return {
         "pnr": booking.pnr, "booking_reference": booking.booking_reference,
@@ -101,7 +115,10 @@ def booking_result(db: Session, booking: Booking) -> dict:
             "train_number": ticket.train_number, "train_name": ticket.train_name,
             "journey_date": ticket.journey_date, "source_code": ticket.source_code,
             "source_name": ticket.source_name, "destination_code": destination.station_code,
-            "destination_name": destination.station_name, "class_code": booking.class_code,
+            "destination_name": destination.station_name,
+            "source_departure_time": source_schedule,
+            "destination_arrival_time": destination_schedule,
+            "class_code": booking.class_code,
             "total_fare": str(booking.total_fare), "booked_at": booking.created_at,
         },
         "passengers": [_passenger_result(db, passenger) for passenger in passengers],
