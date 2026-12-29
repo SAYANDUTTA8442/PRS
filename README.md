@@ -13,6 +13,15 @@ Academic prototype for a railway passenger reservation system.
 
 **Independent academic project:** This repository is not affiliated with, connected to, or authorized by Indian Railways, CRIS or IRCTC. Railway policies, quotas, fares, charting rules and operational integrations are simplified and must be validated before any real-world use.
 
+## Implemented in v0.8
+
+- Passenger booking captures name, age, gender, selected class and optional berth preference
+- Berth preference is a best-effort allocation priority, with fallback to any available berth in the selected class
+- Unique PNR and independent booking reference generated for each booking
+- Ticket response includes train, date, source/destination, class, fare and passenger/berth details
+- Booking lifecycle reports CONFIRMED, PARTIALLY_CANCELLED and CANCELLED states supported by the current model
+- RAC and waitlist are not advertised: queueing, promotion and charting are not implemented
+
 ## Implemented in v0.7
 
 - Passenger train search by active source station, destination station and journey date, restricted to scheduled runs with correct route direction
@@ -146,7 +155,7 @@ Content-Type: application/json
   "source_code": "HWH",
   "destination_code": "NDLS",
   "class_code": "SL",
-  "passengers": [{"name": "Demo Passenger", "age": 24}]
+  "passengers": [{"name": "Demo Passenger", "age": 24, "gender": "UNDISCLOSED", "preference": "LB"}]
 }
 ```
 
@@ -155,6 +164,8 @@ Lookup:
 ```http
 GET /api/v1/bookings/{PNR}
 ```
+
+A successful booking response contains a unique numeric PNR, a separate `RPRS-...` booking reference, ticket itinerary details, class, fare, passenger details, allocation status and coach/berth assignment. Berth preferences are best-effort: the allocator tries the requested berth type first and falls back to another free berth in the selected class. This prototype supports confirmed and cancelled reservations (including partially cancelled multi-passenger bookings); RAC and waitlist queues/promotions are not implemented.
 
 Cancel one passenger:
 
