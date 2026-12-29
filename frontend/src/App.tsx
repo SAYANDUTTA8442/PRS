@@ -29,6 +29,13 @@ export default function App() {
   const [berthPreference, setBerthPreference] = useState('ANY')
   const [booking, setBooking] = useState<Booking | null>(null)
   const [lookupPnr, setLookupPnr] = useState('')
+  const [historyReference, setHistoryReference] = useState('')
+  const [history, setHistory] = useState<Booking[]>(() => {
+    try { return [] } catch { return [] }
+  })
+  const [savedReferences, setSavedReferences] = useState<string[]>(() => {
+    try { return JSON.parse(localStorage.getItem('rail-prs-booking-references') || '[]') as string[] } catch { return [] }
+  })
   const [message, setMessage] = useState('Search a demo train run to begin.')
   const [busy, setBusy] = useState(false)
   const [adminUsername, setAdminUsername] = useState('')
@@ -267,7 +274,11 @@ export default function App() {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
         body: JSON.stringify({ source_code: from, destination_code: to, class_code: selectedClass, passengers: [{ name: passengerName, age: passengerAge ? Number(passengerAge) : null, gender: passengerGender, preference: berthPreference }] }),
       })
-      setBooking(result); setMessage('Prototype reservation confirmed. No payment was collected.')
+      setBooking(result)
+      const refs = Array.from(new Set([result.booking_reference, ...savedReferences]))
+      setSavedReferences(refs); localStorage.setItem('rail-prs-booking-references', JSON.stringify(refs))
+      setHistoryReference(result.booking_reference)
+      setMessage('Prototype reservation confirmed. No payment was collected.')
       await checkAvailabilityAfterBooking(selectedRun)
     } catch (e) { setMessage(e instanceof Error ? e.message : 'Booking failed.') }
     finally { setBusy(false) }
@@ -287,12 +298,30 @@ export default function App() {
     finally { setBusy(false) }
   }
 
-  async function cancel(passengerId: number) {
-    if (!booking) return
+  async function loadHistory(reference = historyReference) {
+    const credential = reference.trim()
+    if (!credential) return
     setBusy(true)
     try {
-      await request(`/api/v1/bookings/${booking.pnr}/passengers/${passengerId}`, { method: 'DELETE' })
+      const rows = await request<Booking[]>('/api/v1/passenger/bookings', { headers: { 'X-Booking-Reference': credential } })
+      setHistory(rows); setHistoryReference(credential)
+      if (!savedReferences.includes(credential)) {
+        const refs = [credential, ...savedReferences]; setSavedReferences(refs)
+        localStorage.setItem('rail-prs-booking-references', JSON.stringify(refs))
+      }
+      setMessage(`${rows.length} booking(s) retrieved.`)
+    } catch (e) { setMessage(e instanceof Error ? e.message : 'Booking history lookup failed.') }
+    finally { setBusy(false) }
+  }
+
+  async function cancel(passengerId: number) {
+    if (!booking) return
+    if (!window.confirm(`Cancel ${booking.passengers.find(p => p.passenger_id === passengerId)?.passenger_name || 'this passenger'}? This releases the allocated berth.`)) return
+    setBusy(true)
+    try {
+      await request(`/api/v1/bookings/${booking.pnr}/passengers/${passengerId}`, { method: 'DELETE', headers: { 'X-Booking-Reference': booking.booking_reference } })
       setBooking(await request<Booking>(`/api/v1/bookings/${booking.pnr}`))
+      setHistory(await request<Booking[]>('/api/v1/passenger/bookings', { headers: { 'X-Booking-Reference': booking.booking_reference } }))
       setMessage('Passenger reservation cancelled and berth released.')
     } catch (e) { setMessage(e instanceof Error ? e.message : 'Cancellation failed.') }
     finally { setBusy(false) }
@@ -306,7 +335,7 @@ export default function App() {
       <nav><button className={mode === 'passenger' ? 'active' : ''} onClick={() => setMode('passenger')}>Passenger</button><button className={mode === 'admin' ? 'active' : ''} onClick={() => setMode('admin')}>Admin</button></nav>
     </header>
     <main>
-      <section className="hero"><p className="eyebrow">ACADEMIC PROTOTYPE · v0.8</p><h1>{mode === 'passenger' ? 'Plan your next journey.' : 'Train operations control.'}</h1><p>{mode === 'passenger' ? 'Search trains, check segment availability and make a prototype reservation.' : 'Manage route templates, run lifecycle, coach composition and berth inventory.'}</p></section>
+      <section className="hero"><p className="eyebrow">ACADEMIC PROTOTYPE · v0.9</p><h1>{mode === 'passenger' ? 'Plan your next journey.' : 'Train operations control.'}</h1><p>{mode === 'passenger' ? 'Search trains, check segment availability and make a prototype reservation.' : 'Manage route templates, run lifecycle, coach composition and berth inventory.'}</p></section>
       {mode === 'passenger' ? <>
         <section className="panel"><h2>Find trains</h2><div className="fields">
           <label>From station code<input value={from} onChange={e => setFrom(e.target.value.toUpperCase())} maxLength={10}/></label>
@@ -325,7 +354,8 @@ export default function App() {
           <p className="note">Academic simulation only: booking is immediately confirmed, fare is ₹0 and no payment is taken.</p>
         </section>}
         <section className="panel subpanel"><h2>Retrieve PNR</h2><div className="lookup"><input placeholder="Enter PNR" value={lookupPnr} onChange={e => setLookupPnr(e.target.value)}/><button className="secondary" onClick={lookup} disabled={busy || !lookupPnr.trim()}>Find booking</button></div></section>
-        {booking && <section className="panel subpanel"><div className="booking-head"><h2>Ticket · PNR {booking.pnr}</h2><span className="pill">{booking.status}</span></div><div className="ticket-reference"><div><small>Booking reference</small><strong>{booking.booking_reference}</strong></div><div><small>PNR</small><strong>{booking.pnr}</strong></div></div><div className="ticket-details"><strong>{booking.ticket.train_number} · {booking.ticket.train_name}</strong><p>{booking.ticket.source_name} ({booking.ticket.source_code}) → {booking.ticket.destination_name} ({booking.ticket.destination_code})</p><small>{booking.ticket.journey_date} · Class {booking.ticket.class_code} · Prototype fare ₹{booking.ticket.total_fare}</small></div>{booking.passengers.map(p => <article className="train ticket-passenger" key={p.passenger_id}><div><strong>{p.passenger_name}</strong><small>{p.age ?? 'Age not supplied'} · {p.gender || 'Gender not supplied'} · Preference: {p.preference || 'ANY'}</small><small>{p.status}{p.coach_number ? ` · ${p.coach_number} · Berth ${p.berth_number} (${p.berth_type})` : ''}</small></div>{p.status === 'CONFIRMED' && <button className="danger" onClick={() => cancel(p.passenger_id)} disabled={busy}>Cancel</button>}</article>)}<p className="note">Academic prototype ticket only. Not valid for travel; no payment or railway reservation is performed.</p></section>}
+        <section className="panel subpanel"><h2>Passenger dashboard</h2><p className="note">Use the private booking reference printed on your ticket. It acts as your access credential for history and cancellation. Saved references remain in this browser.</p><div className="lookup"><input placeholder="RPRS booking reference" value={historyReference} onChange={e => setHistoryReference(e.target.value.toUpperCase())}/><button className="secondary" onClick={() => loadHistory()} disabled={busy || historyReference.trim().length < 20}>Load journeys</button></div>{savedReferences.length > 0 && <div className="saved-references"><span>Saved references:</span>{savedReferences.map(ref => <button className="text-button" key={ref} onClick={() => loadHistory(ref)} disabled={busy}>{ref}</button>)}</div>}{history.length > 0 && <><h3>Upcoming journeys</h3>{history.filter(item => item.ticket.journey_date >= new Date().toISOString().slice(0,10) && item.status !== "CANCELLED").map(item => <article className="history-card" key={item.pnr}><div><strong>{item.ticket.train_number} · {item.ticket.train_name}</strong><small>{item.ticket.journey_date} · {item.ticket.source_code} → {item.ticket.destination_code}</small></div><span className="pill">{item.status}</span><button className="secondary" onClick={() => { setBooking(item); setLookupPnr(item.pnr) }}>Open ticket</button></article>)}<h3>Previous journeys</h3>{history.filter(item => item.ticket.journey_date < new Date().toISOString().slice(0,10) || item.status === "CANCELLED").map(item => <article className="history-card" key={item.pnr}><div><strong>{item.ticket.train_number} · {item.ticket.train_name}</strong><small>{item.ticket.journey_date} · {item.ticket.source_code} → {item.ticket.destination_code}</small></div><span className="pill">{item.status}</span><button className="secondary" onClick={() => { setBooking(item); setLookupPnr(item.pnr) }}>View ticket</button></article>)}</>}</section>
+        {booking && <section className="panel subpanel ticket-print-area"><div className="booking-head"><h2>Electronic ticket · PNR {booking.pnr}</h2><div className="ticket-actions"><span className="pill">{booking.status}</span><button className="secondary" onClick={() => window.print()}>Print / Download PDF</button></div></div><div className="ticket-reference"><div><small>Booking reference</small><strong>{booking.booking_reference}</strong></div><div><small>PNR</small><strong>{booking.pnr}</strong></div></div><div className="ticket-details"><strong>{booking.ticket.train_number} · {booking.ticket.train_name}</strong><p>{booking.ticket.source_name} ({booking.ticket.source_code}) → {booking.ticket.destination_name} ({booking.ticket.destination_code})</p><small>{booking.ticket.journey_date} · Class {booking.ticket.class_code} · Prototype fare ₹{booking.ticket.total_fare}</small></div>{booking.passengers.map(p => <article className="train ticket-passenger" key={p.passenger_id}><div><strong>{p.passenger_name}</strong><small>{p.age ?? 'Age not supplied'} · {p.gender || 'Gender not supplied'} · Preference: {p.preference || 'ANY'}</small><small>{p.status}{p.coach_number ? ` · ${p.coach_number} · Berth ${p.berth_number} (${p.berth_type})` : ''}</small></div>{p.status === 'CONFIRMED' && <button className="danger" onClick={() => cancel(p.passenger_id)} disabled={busy}>Cancel</button>}</article>)}<p className="note">Academic prototype ticket only. Not valid for travel; no payment or railway reservation is performed. Use the browser print dialog and select “Save as PDF” to download.</p></section>}
       </> : <section className="panel">
         <div className="booking-head"><h2>Administration</h2>{adminUser && <button className="secondary" onClick={adminLogout}>Sign out</button>}</div>
         {!adminUser ? <div className="admin-login">

@@ -165,9 +165,25 @@ def get_booking(pnr: str, db: Session = Depends(get_db)):
     return booking_result(db, booking)
 
 
+@router.get("/passenger/bookings", response_model=list[BookingResponse], tags=["Passenger"])
+def passenger_booking_history(
+    booking_reference: Annotated[str, Header(alias="X-Booking-Reference", min_length=20, max_length=40)],
+    db: Session = Depends(get_db),
+):
+    bookings = db.execute(
+        select(Booking).where(Booking.booking_reference == booking_reference).order_by(Booking.created_at.desc())
+    ).scalars().all()
+    return [booking_result(db, item) for item in bookings]
+
+
 @router.delete("/bookings/{pnr}/passengers/{passenger_id}", response_model=CancellationResponse, tags=["Cancellations"])
-def cancel_booking_passenger(pnr: str, passenger_id: int, db: Session = Depends(get_db)):
+def cancel_booking_passenger(
+    pnr: str,
+    passenger_id: int,
+    booking_reference: Annotated[str, Header(alias="X-Booking-Reference", min_length=20, max_length=40)],
+    db: Session = Depends(get_db),
+):
     try:
-        return cancel_passenger(db, pnr, passenger_id)
+        return cancel_passenger(db, pnr, passenger_id, booking_reference)
     except InvalidJourney as exc:
         raise HTTPException(status_code=404, detail={"code": "CANCELLATION_NOT_ALLOWED", "message": str(exc)}) from exc

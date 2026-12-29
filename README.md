@@ -13,6 +13,14 @@ Academic prototype for a railway passenger reservation system.
 
 **Independent academic project:** This repository is not affiliated with, connected to, or authorized by Indian Railways, CRIS or IRCTC. Railway policies, quotas, fares, charting rules and operational integrations are simplified and must be validated before any real-world use.
 
+## Implemented in v0.9
+
+- Printable electronic ticket with browser PDF export via the print dialog
+- Passenger dashboard with upcoming and previous journeys
+- Private booking-reference credential (128-bit random token) for passenger history and cancellation
+- Passenger-initiated cancellation requires the booking reference; berth occupancy is deleted in the same database transaction and availability is immediately released
+- Dashboard stores references locally in the browser; users should retain the ticket/reference for recovery on another device
+
 ## Implemented in v0.8
 
 - Passenger booking captures name, age, gender, selected class and optional berth preference
@@ -167,11 +175,21 @@ GET /api/v1/bookings/{PNR}
 
 A successful booking response contains a unique numeric PNR, a separate `RPRS-...` booking reference, ticket itinerary details, class, fare, passenger details, allocation status and coach/berth assignment. Berth preferences are best-effort: the allocator tries the requested berth type first and falls back to another free berth in the selected class. This prototype supports confirmed and cancelled reservations (including partially cancelled multi-passenger bookings); RAC and waitlist queues/promotions are not implemented.
 
-Cancel one passenger:
+Passenger history (send the private booking reference in the header):
+
+```http
+GET /api/v1/passenger/bookings
+X-Booking-Reference: RPRS-<private-reference>
+```
+
+Cancel one passenger (same credential required):
 
 ```http
 DELETE /api/v1/bookings/{PNR}/passengers/{passenger_id}
+X-Booking-Reference: RPRS-<private-reference>
 ```
+
+Print the displayed ticket and choose **Save as PDF** in the browser print dialog. This is a browser-generated PDF, not a digitally signed or government-issued ticket.
 
 ## Consistency model
 

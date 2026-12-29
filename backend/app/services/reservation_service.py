@@ -47,7 +47,7 @@ def _new_pnr() -> str:
 
 
 def _new_booking_reference() -> str:
-    return "RPRS-" + secrets.token_hex(5).upper()
+    return "RPRS-" + secrets.token_hex(16).upper()
 
 
 def _passenger_result(db: Session, passenger: BookingPassenger) -> dict:
@@ -261,13 +261,15 @@ def create_booking(db: Session, run_id: int, payload: BookingCreate, idempotency
         ) from exc
 
 
-def cancel_passenger(db: Session, pnr: str, passenger_id: int) -> dict:
+def cancel_passenger(db: Session, pnr: str, passenger_id: int, booking_reference: str | None = None) -> dict:
     with db.begin():
         booking = db.execute(
             select(Booking).where(Booking.pnr == pnr).with_for_update()
         ).scalar_one_or_none()
         if not booking:
             raise InvalidJourney("PNR not found.")
+        if booking_reference is not None and not secrets.compare_digest(booking.booking_reference, booking_reference):
+            raise InvalidJourney("Booking reference does not authorize this cancellation.")
 
         passenger = db.execute(
             select(BookingPassenger)
