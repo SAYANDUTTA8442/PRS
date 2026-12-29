@@ -36,6 +36,30 @@ class PassengerInput(BaseModel):
     gender: str | None = Field(default=None, max_length=20)
     preference: str | None = Field(default=None, max_length=20)
 
+    @field_validator("name")
+    @classmethod
+    def normalize_name(cls, value: str) -> str:
+        value = " ".join(value.split())
+        if not value:
+            raise ValueError("Passenger name cannot be blank")
+        return value
+
+    @field_validator("gender")
+    @classmethod
+    def validate_gender(cls, value: str | None) -> str | None:
+        if value is None or not value.strip(): return None
+        normalized = value.strip().upper()
+        if normalized not in {"MALE", "FEMALE", "OTHER", "UNDISCLOSED"}: raise ValueError("Unsupported gender")
+        return normalized
+
+    @field_validator("preference")
+    @classmethod
+    def validate_preference(cls, value: str | None) -> str | None:
+        if value is None or not value.strip(): return None
+        normalized = value.strip().upper()
+        if normalized not in {"ANY", "LB", "MB", "UB", "SL", "SU", "SIDE_L", "SIDE_U", "SEAT"}: raise ValueError("Unsupported berth preference")
+        return normalized
+
 
 class BookingCreate(BaseModel):
     source_code: str = Field(min_length=2, max_length=10)
@@ -52,16 +76,34 @@ class BookingCreate(BaseModel):
 class PassengerReservationResult(BaseModel):
     passenger_id: int
     passenger_name: str
+    age: int | None = None
+    gender: str | None = None
+    preference: str | None = None
     status: str
     coach_number: str | None = None
     berth_number: int | None = None
     berth_type: str | None = None
 
 
+class BookingTicketDetails(BaseModel):
+    train_number: str
+    train_name: str
+    journey_date: date
+    source_code: str
+    source_name: str
+    destination_code: str
+    destination_name: str
+    class_code: str
+    total_fare: str
+    booked_at: datetime | None = None
+
+
 class BookingResponse(BaseModel):
     pnr: str
+    booking_reference: str
     status: str
     passenger_count: int
+    ticket: BookingTicketDetails
     passengers: list[PassengerReservationResult]
 
 
