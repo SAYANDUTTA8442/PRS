@@ -37,14 +37,6 @@ app = FastAPI(
         "Not an official Indian Railways service."
     ),
 )
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
-    allow_credentials=False,
-    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "Idempotency-Key", "Authorization", "X-Booking-Reference", "X-Request-ID"],
-    expose_headers=["X-Request-ID", "Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining"],
-)
 app.include_router(router, prefix="/api/v1")
 app.include_router(admin_router, prefix="/api/v1")
 
@@ -126,6 +118,16 @@ async def request_observability(request: Request, call_next):
         )
         request_id_context.reset(context_token)
 
+
+# Outer CORS middleware also decorates early rate-limit and dependency errors.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Idempotency-Key", "Authorization", "X-Booking-Reference", "X-Request-ID"],
+    expose_headers=["X-Request-ID", "Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining"],
+)
 
 @app.get("/health", tags=["Operations"])
 def health():
