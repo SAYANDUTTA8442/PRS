@@ -67,3 +67,10 @@ If monitoring is not configured, `/metrics` returns 404. An invalid or missing s
 CI verifies migration 0007, PostgreSQL booking/cancellation and legacy-reference upgrade behavior, Redis rate limiting and fail-closed behavior, metrics access control, and Playwright passenger workflow tests in Chromium.
 
 The Playwright suite uses stubbed API responses to keep UI workflows deterministic. PostgreSQL integration tests remain the authority for locking, migration and transaction semantics. Before production use, run browser tests against a staging API and add an external uptime/alerting target.
+
+
+## Prometheus bearer-token file
+
+Prometheus v3 does not support the former `--config.expand-env` approach. Create `monitoring/metrics-token` as a plain-text file containing exactly the same bearer token configured as `METRICS_TOKEN` for the API (no `Bearer ` prefix and no surrounding quotes), then start the monitoring profile. Keep this file out of version control; it is mounted read-only into Prometheus as its `credentials_file`. The API continues to return 404 when `METRICS_TOKEN` is not configured with at least 32 characters.
+
+Legacy booking-reference verifiers are retained as keyed HMAC values after upgrade so that a passenger can retry if the first response carrying the replacement credential is lost. This preserves recovery but means the legacy credential remains accepted; protect the reference endpoints with the configured rate limits and treat legacy references as compromised if exposed.
