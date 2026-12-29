@@ -1,0 +1,275 @@
+"""Real PostgreSQL tests for transactional reservation invariants.
+
+These tests intentionally run against PostgreSQL: SQLite cannot validate
+PostgreSQL INT4RANGE overlap operators, GiST exclusion constraints or row locks.
+"""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, timedelta
+from threading import Barrier
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import delete, func, select
+
+from app.core.database import SessionLocal
+from app.models.entities import (
+    BerthOccupancy,
+    Booking,
+    BookingPassenger,
+    Reservation,
+    RunBerth,
+    RunCoach,
+    RunStop,
+    Station,
+    Train,
+    TrainRun,
+)
+from app.schemas import BookingCreate
+from app.services.reservation_service import (
+    IdempotencyConflict,
+    ReservationConflict,
+    create_booking,
+)
+
+
+@pytest.fixture
+def postgres_scenario():
+    """Create an isolated fictional train run with one berth."""
+    token = uuid4().hex[:8].upper()
+    db = SessionLocal()
+    station_codes = [f"T{token}{i}" for i in range(1, 5)]
+    stations = [
+        Station(
+            station_code=code,
+            station_name=f"Integration Test Station {i}",
+            city="Test City",
+            state="Test State",
+        )
+        for i, code in enumerate(station_codes, start=1)
+    ]
+    train = Train(
+        train_number=f"T{token}",
+        train_name="Integration Test Express",
+        train_type="TEST",
+    )
+    try:
+        db.add_all(stations)
+        db.add(train)
+        db.flush()
+
+        run = TrainRun(
+            train_id=train.train_id,
+            journey_date=date.today() + timedelta(days=30),
+            run_status="SCHEDULED",
+        )
+        db.add(run)
+        db.flush()
+
+        db.add_all([
+            RunStop(run_id=run.run_id, station_id=station.station_id, stop_sequence=index)
+            for index, station in enumerate(stations, start=1)
+        ])
+        coach = RunCoach(run_id=run.run_id, coach_number="S1", class_code="SL")
+        db.add(coach)
+        db.flush()
+        berth = RunBerth(
+            run_coach_id=coach.run_coach_id,
+            berth_number=1,
+            berth_type="LB",
+        )
+        db.add(berth)
+        db.commit()
+
+        scenario = {
+            "run_id": run.run_id,
+            "source_code": station_codes[0],
+            "middle_code": station_codes[1],
+            "destination_code": station_codes[2],
+            "berth_id": berth.run_berth_id,
+        }
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+    yield scenario
+
+    cleanup = SessionLocal()
+    try:
+        run_id = scenario["run_id"]
+        coach_ids = select(RunCoach.run_coach_id).where(RunCoach.run_id == run_id)
+        berth_ids = select(RunBerth.run_berth_id).where(RunBerth.run_coach_id.in_(coach_ids))
+        booking_ids = select(Booking.booking_id).where(Booking.run_id == run_id)
+
+        cleanup.execute(delete(BerthOccupancy).where(BerthOccupancy.run_berth_id.in_(berth_ids)))
+        cleanup.execute(delete(Reservation).where(Reservation.run_berth_id.in_(berth_ids)))
+        cleanup.execute(delete(BookingPassenger).where(BookingPassenger.booking_id.in_(booking_ids)))
+        cleanup.execute(delete(Booking).where(Booking.run_id == run_id))
+        cleanup.execute(delete(RunBerth).where(RunBerth.run_coach_id.in_(coach_ids)))
+        cleanup.execute(delete(RunCoach).where(RunCoach.run_id == run_id))
+        cleanup.execute(delete(RunStop).where(RunStop.run_id == run_id))
+        cleanup.execute(delete(TrainRun).where(TrainRun.run_id == run_id))
+        cleanup.execute(delete(Train).where(Train.train_number == f"T{token}"))
+        cleanup.execute(delete(Station).where(Station.station_code.in_(station_codes)))
+        cleanup.commit()
+    finally:
+        cleanup.close()
+
+
+def payload(source: str, destination: str, passenger_name: str = "Test Passenger"):
+    return BookingCreate(
+        source_code=source,
+        destination_code=destination,
+        class_code="SL",
+        passengers=[{"name": passenger_name, "age": 28}],
+    )
+
+
+def test_same_idempotency_key_replays_same_booking(postgres_scenario):
+    scenario = postgres_scenario
+    key = f"retry-{uuid4().hex}"
+    request = payload(scenario["source_code"], scenario["destination_code"])
+
+    first_db = SessionLocal()
+    try:
+        first = create_booking(first_db, scenario["run_id"], request, key)
+    finally:
+        first_db.close()
+
+    second_db = SessionLocal()
+    try:
+        second = create_booking(second_db, scenario["run_id"], request, key)
+    finally:
+        second_db.close()
+
+    assert first["pnr"] == second["pnr"]
+    assert second["passenger_count"] == 1
+
+
+def test_reusing_idempotency_key_with_changed_payload_conflicts(postgres_scenario):
+    scenario = postgres_scenario
+    key = f"mismatch-{uuid4().hex}"
+    first_db = SessionLocal()
+    try:
+        create_booking(
+            first_db,
+            scenario["run_id"],
+            payload(scenario["source_code"], scenario["destination_code"], "First"),
+            key,
+        )
+    finally:
+        first_db.close()
+
+    second_db = SessionLocal()
+    try:
+        with pytest.raises(IdempotencyConflict):
+            create_booking(
+                second_db,
+                scenario["run_id"],
+                payload(scenario["source_code"], scenario["destination_code"], "Different"),
+                key,
+            )
+    finally:
+        second_db.close()
+
+
+def test_adjacent_segments_can_reuse_same_berth(postgres_scenario):
+    scenario = postgres_scenario
+    first_db = SessionLocal()
+    try:
+        first = create_booking(
+            first_db,
+            scenario["run_id"],
+            payload(scenario["source_code"], scenario["middle_code"], "First Segment"),
+            f"adjacent-a-{uuid4().hex}",
+        )
+    finally:
+        first_db.close()
+
+    second_db = SessionLocal()
+    try:
+        second = create_booking(
+            second_db,
+            scenario["run_id"],
+            payload(scenario["middle_code"], scenario["destination_code"], "Second Segment"),
+            f"adjacent-b-{uuid4().hex}",
+        )
+    finally:
+        second_db.close()
+
+    assert first["passengers"][0]["berth_number"] == second["passengers"][0]["berth_number"] == 1
+
+
+def test_failed_multi_passenger_booking_rolls_back_everything(postgres_scenario):
+    scenario = postgres_scenario
+    key = f"rollback-{uuid4().hex}"
+    request = BookingCreate(
+        source_code=scenario["source_code"],
+        destination_code=scenario["destination_code"],
+        class_code="SL",
+        passengers=[
+            {"name": "Passenger One", "age": 28},
+            {"name": "Passenger Two", "age": 29},
+        ],
+    )
+    db = SessionLocal()
+    try:
+        with pytest.raises(ReservationConflict):
+            create_booking(db, scenario["run_id"], request, key)
+    finally:
+        db.close()
+
+    verify = SessionLocal()
+    try:
+        booking_count = verify.execute(
+            select(func.count(Booking.booking_id)).where(Booking.idempotency_key == key)
+        ).scalar_one()
+        occupancy_count = verify.execute(
+            select(func.count(BerthOccupancy.occupancy_id)).where(
+                BerthOccupancy.run_berth_id == scenario["berth_id"]
+            )
+        ).scalar_one()
+        assert booking_count == 0
+        assert occupancy_count == 0
+    finally:
+        verify.close()
+
+
+def test_concurrent_overlapping_bookings_cannot_double_allocate(postgres_scenario):
+    scenario = postgres_scenario
+    barrier = Barrier(2)
+
+    def attempt(index: int):
+        db = SessionLocal()
+        try:
+            barrier.wait(timeout=10)
+            return create_booking(
+                db,
+                scenario["run_id"],
+                payload(scenario["source_code"], scenario["destination_code"], f"Concurrent {index}"),
+                f"concurrent-{index}-{uuid4().hex}",
+            )
+        except ReservationConflict:
+            return "NO_INVENTORY"
+        finally:
+            db.close()
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(attempt, [1, 2]))
+
+    successes = [result for result in results if isinstance(result, dict)]
+    failures = [result for result in results if result == "NO_INVENTORY"]
+    assert len(successes) == 1
+    assert len(failures) == 1
+
+    verify = SessionLocal()
+    try:
+        occupancy_count = verify.execute(
+            select(func.count(BerthOccupancy.occupancy_id)).where(
+                BerthOccupancy.run_berth_id == scenario["berth_id"]
+            )
+        ).scalar_one()
+        assert occupancy_count == 1
+    finally:
+        verify.close()
