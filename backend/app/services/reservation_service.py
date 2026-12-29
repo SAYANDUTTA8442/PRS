@@ -2,7 +2,7 @@ import hashlib
 import json
 import secrets
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import Range
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -32,6 +32,10 @@ class IdempotencyConflict(Exception):
 
 class InvalidJourney(Exception):
     """The requested run or station sequence is invalid."""
+
+
+class CancellationNotAllowed(Exception):
+    """The reservation cannot be cancelled in the run's current lifecycle state."""
 
 
 def _request_hash(payload: BookingCreate, run_id: int) -> str:
@@ -263,12 +267,33 @@ def create_booking(db: Session, run_id: int, payload: BookingCreate, idempotency
 
 def cancel_passenger(db: Session, pnr: str, passenger_id: int, booking_reference: str | None = None) -> dict:
     with db.begin():
+        # Read the run identity without locking the booking. Run-level operations
+        # (booking, run transitions and cancellations) all lock TrainRun first.
+        # Taking the Booking lock before TrainRun here would allow a deadlock with
+        # an admin run transition that already holds TrainRun and updates bookings.
+        booking_run_id = db.execute(
+            select(Booking.run_id).where(Booking.pnr == pnr)
+        ).scalar_one_or_none()
+        if booking_run_id is None:
+            raise InvalidJourney("PNR not found.")
+
+        run = db.execute(
+            select(TrainRun)
+            .where(TrainRun.run_id == booking_run_id)
+            .with_for_update()
+        ).scalar_one_or_none()
+        if run is None:
+            raise InvalidJourney("Train run not found.")
+
         booking = db.execute(
             select(Booking).where(Booking.pnr == pnr).with_for_update()
         ).scalar_one_or_none()
-        if not booking:
+        if booking is None or booking.run_id != run.run_id:
             raise InvalidJourney("PNR not found.")
-        if booking_reference is not None and not secrets.compare_digest(booking.booking_reference, booking_reference):
+
+        if booking_reference is not None and not secrets.compare_digest(
+            booking.booking_reference, booking_reference
+        ):
             raise InvalidJourney("Booking reference does not authorize this cancellation.")
 
         passenger = db.execute(
@@ -290,6 +315,9 @@ def cancel_passenger(db: Session, pnr: str, passenger_id: int, booking_reference
         if not reservation:
             raise InvalidJourney("Reservation record not found.")
 
+        # Retrying an already completed cancellation is a no-op. This check
+        # intentionally precedes the run-state guard: a duplicate request must
+        # remain idempotent even if the train has since started boarding.
         if reservation.reservation_status == "CANCELLED":
             return {
                 "pnr": pnr,
@@ -297,19 +325,29 @@ def cancel_passenger(db: Session, pnr: str, passenger_id: int, booking_reference
                 "reservation_status": "CANCELLED",
                 "booking_status": booking.booking_status,
             }
+
+        if run.run_status != "SCHEDULED":
+            raise CancellationNotAllowed(
+                "Passenger cancellation is permitted only while the run is SCHEDULED."
+            )
         if reservation.reservation_status != "CONFIRMED":
-            raise InvalidJourney(
+            raise CancellationNotAllowed(
                 "Only confirmed reservations can be cancelled in this prototype."
             )
 
-        db.query(BerthOccupancy).filter(
-            BerthOccupancy.reservation_id == reservation.reservation_id
-        ).delete(synchronize_session=False)
+        # Occupancy and reservation state are changed in the same transaction.
+        # The TrainRun lock serializes this release with both new allocations and
+        # admin run-state transitions.
+        db.execute(
+            delete(BerthOccupancy).where(
+                BerthOccupancy.reservation_id == reservation.reservation_id
+            )
+        )
         reservation.reservation_status = "CANCELLED"
         passenger.passenger_status = "CANCELLED"
         # SessionLocal disables autoflush; persist the state change before querying
-        # for remaining confirmed passengers, otherwise this booking can be
-        # incorrectly reported as PARTIALLY_CANCELLED when its last passenger cancels.
+        # for remaining confirmed passengers, otherwise the last cancellation can
+        # be incorrectly reported as PARTIALLY_CANCELLED.
         db.flush()
 
         remaining = db.execute(
