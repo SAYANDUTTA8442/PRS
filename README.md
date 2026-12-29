@@ -77,7 +77,9 @@ locust -f load-tests/locustfile.py --host http://localhost:8000
 
 ## Administration API (v0.4)
 
-The first administrator is created only through `python -m app.bootstrap_admin`; there is no public signup route. Set `JWT_SECRET_KEY` to a cryptographically random secret (minimum 32 characters) before starting the API. Login at `POST /api/v1/admin/login`; send the returned bearer token to protected routes. Access tokens expire after 30 minutes by default. `ADMIN` can read audit logs and manage master data; `OPERATIONS` can read and create station/train records; `VIEWER` has read-only access.\n\n## API examples
+The first administrator is created only through `python -m app.bootstrap_admin`; there is no public signup route. Set `JWT_SECRET_KEY` to a cryptographically random secret (minimum 32 characters) before starting the API. Login at `POST /api/v1/admin/login`; send the returned bearer token to protected routes. Access tokens expire after 30 minutes by default. `ADMIN` can read audit logs and manage master data; `OPERATIONS` can read and create station/train records; `VIEWER` has read-only access.
+
+## API examples
 
 Search:
 
