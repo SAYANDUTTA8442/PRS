@@ -16,6 +16,7 @@ from app.models.entities import (
     RunCoach,
     RunStop,
     Station,
+    Train,
     TrainRun,
 )
 from app.schemas import BookingCreate
@@ -45,6 +46,10 @@ def _new_pnr() -> str:
     return str(secrets.randbelow(9_000_000_000) + 1_000_000_000)
 
 
+def _new_booking_reference() -> str:
+    return "RPRS-" + secrets.token_hex(5).upper()
+
+
 def _passenger_result(db: Session, passenger: BookingPassenger) -> dict:
     reservation = db.execute(
         select(Reservation).where(Reservation.passenger_id == passenger.passenger_id)
@@ -61,6 +66,9 @@ def _passenger_result(db: Session, passenger: BookingPassenger) -> dict:
     return {
         "passenger_id": passenger.passenger_id,
         "passenger_name": passenger.passenger_name,
+        "age": passenger.age,
+        "gender": passenger.gender,
+        "preference": passenger.preference,
         "status": reservation.reservation_status if reservation else passenger.passenger_status,
         "coach_number": coach_number,
         "berth_number": berth_number,
@@ -74,10 +82,24 @@ def booking_result(db: Session, booking: Booking) -> dict:
         .where(BookingPassenger.booking_id == booking.booking_id)
         .order_by(BookingPassenger.passenger_id)
     ).scalars().all()
+    ticket = db.execute(
+        select(Train.train_number, Train.train_name, TrainRun.journey_date,
+               Station.station_code.label("source_code"), Station.station_name.label("source_name"))
+        .join(TrainRun, TrainRun.train_id == Train.train_id)
+        .join(Station, Station.station_id == booking.source_station_id)
+        .where(TrainRun.run_id == booking.run_id)
+    ).one()
+    destination = db.execute(select(Station.station_code, Station.station_name).where(Station.station_id == booking.destination_station_id)).one()
     return {
-        "pnr": booking.pnr,
-        "status": booking.booking_status,
-        "passenger_count": len(passengers),
+        "pnr": booking.pnr, "booking_reference": booking.booking_reference,
+        "status": booking.booking_status, "passenger_count": len(passengers),
+        "ticket": {
+            "train_number": ticket.train_number, "train_name": ticket.train_name,
+            "journey_date": ticket.journey_date, "source_code": ticket.source_code,
+            "source_name": ticket.source_name, "destination_code": destination.station_code,
+            "destination_name": destination.station_name, "class_code": booking.class_code,
+            "total_fare": str(booking.total_fare), "booked_at": booking.created_at,
+        },
         "passengers": [_passenger_result(db, passenger) for passenger in passengers],
     }
 
@@ -128,6 +150,7 @@ def create_booking(db: Session, run_id: int, payload: BookingCreate, idempotency
 
             booking = Booking(
                 pnr=_new_pnr(),
+                booking_reference=_new_booking_reference(),
                 idempotency_key=idempotency_key,
                 request_hash=digest,
                 run_id=run_id,
@@ -155,20 +178,23 @@ def create_booking(db: Session, run_id: int, payload: BookingCreate, idempotency
                 db.flush()
 
                 candidates = db.execute(
-                    select(RunBerth.run_berth_id)
+                    select(RunBerth.run_berth_id, RunBerth.berth_type)
                     .join(RunCoach, RunCoach.run_coach_id == RunBerth.run_coach_id)
-                    .where(
-                        RunCoach.run_id == run_id,
-                        RunCoach.class_code == payload.class_code,
-                    )
+                    .where(RunCoach.run_id == run_id, RunCoach.class_code == payload.class_code)
                     .order_by(RunBerth.run_berth_id)
-                ).scalars().all()
+                ).all()
+                preferred_type = passenger_input.preference
+                if preferred_type and preferred_type != "ANY":
+                    candidates = sorted(candidates, key=lambda row: (row.berth_type != preferred_type, row.run_berth_id))
 
                 allocated = False
                 requested_segment = Range(
                     source.stop_sequence, destination.stop_sequence, bounds="[)"
                 )
-                for berth_id in candidates:
+                for candidate in candidates:
+                    berth_id = candidate.run_berth_id
+                    # Preferred berth types are attempted first; fallback is any free
+                    # berth in the requested class, so preference is not guaranteed.
                     # Lock the physical berth row. This serializes allocation attempts
                     # across separate API workers and app instances.
                     locked_berth = db.execute(
