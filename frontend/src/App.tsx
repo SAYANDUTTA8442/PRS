@@ -489,7 +489,7 @@ export default function App() {
       })
     } catch (e) {
       const reason = e instanceof Error ? e.message : 'Cancellation request failed.'
-      setMessage(`${reason} The cancellation may have completed if the connection was lost. Retry is safe; the server treats repeated cancellation as idempotent.`)
+      setMessage(`${reason} If a connection or timeout error occurred, the outcome may be uncertain. Retrying the same cancellation is safe because the server treats repeated cancellation as idempotent.`)
       setBusy(false)
       return
     }
