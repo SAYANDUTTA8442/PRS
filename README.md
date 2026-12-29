@@ -13,12 +13,14 @@ Academic prototype for a railway passenger reservation system.
 
 **Independent academic project:** This repository is not affiliated with, connected to, or authorized by Indian Railways, CRIS or IRCTC. Railway policies, quotas, fares, charting rules and operational integrations are simplified and must be validated before any real-world use.
 
-## Implemented in v0.9
+## Implemented in v0.9.1
 
 - Printable electronic ticket with browser PDF export via the print dialog
-- Passenger dashboard with upcoming and previous journeys
+- Passenger dashboard with upcoming, previous and cancelled journey separation using the Asia/Kolkata calendar date
+- Dashboard aggregates journeys across saved booking references, tolerates individual stale references and refreshes the full aggregate after cancellation
 - Private booking-reference credential (128-bit random token) for passenger history and cancellation
 - Passenger-initiated cancellation requires the booking reference; berth occupancy is deleted in the same database transaction and availability is immediately released
+- Ticket details include scheduled departure from the source station and arrival at the destination station, displayed in IST
 - Dashboard stores references locally in the browser; users should retain the ticket/reference for recovery on another device
 
 ## Implemented in v0.8
