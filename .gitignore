@@ -6,3 +6,8 @@ __pycache__/
 node_modules/
 dist/
 .DS_Store
+
+# Database backups contain private booking data and must not be committed.
+/backups/
+*.dump
+*.dump.sha256

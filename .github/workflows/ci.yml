@@ -53,6 +53,35 @@ jobs:
       - name: Run unit, API and PostgreSQL integration tests
         run: pytest -q
 
+      - name: Verify PostgreSQL backup and restore
+        env:
+          PGPASSWORD: railprs-ci-password
+          PGHOST: 127.0.0.1
+          PGPORT: 5432
+          PGUSER: railprs
+        run: |
+          bash -n ../scripts/backup.sh
+          bash -n ../scripts/verify_backup.sh
+          docker run --rm --network host \
+            -e PGPASSWORD -e PGHOST -e PGPORT -e PGUSER \
+            -v "$RUNNER_TEMP:/backup" postgres:16 sh -ec '
+              backup=/backup/rail-prs-ci.dump
+              source_db=railprs
+              verify_db=railprs_restore_verify
+              pg_dump --format=custom --no-owner --no-acl --file="$backup" --dbname="$source_db"
+              pg_restore --list "$backup" > /dev/null
+              cleanup() { dropdb --if-exists "$verify_db"; }
+              trap cleanup EXIT
+              createdb "$verify_db"
+              pg_restore --clean --if-exists --exit-on-error --no-owner --no-acl --dbname="$verify_db" "$backup"
+              revision="$(psql -X -A -t -v ON_ERROR_STOP=1 --dbname="$verify_db" --command "SELECT version_num FROM alembic_version")"
+              table_count="$(psql -X -A -t -v ON_ERROR_STOP=1 --dbname="$verify_db" --command "$1")"
+              test -n "$revision"
+              test "$table_count" = "4"
+              echo "Backup/restore smoke test passed at Alembic revision $revision"
+            ' sh "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('bookings','reservations','berth_occupancy','alembic_version')"
+
+
   frontend:
     name: Frontend production build
     runs-on: ubuntu-latest
