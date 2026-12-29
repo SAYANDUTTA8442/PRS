@@ -11,3 +11,6 @@ dist/
 /backups/
 *.dump
 *.dump.sha256
+
+# Local Prometheus bearer token
+monitoring/metrics-token
