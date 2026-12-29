@@ -47,6 +47,19 @@ def test_past_departure_is_not_searchable_available_or_bookable():
         })
         assert availability.status_code == 409
         assert availability.json()["detail"]["code"] == "DEPARTURE_PASSED"
+        rejected = client.post(
+            f"/api/v1/runs/{run_id}/bookings",
+            headers={"Idempotency-Key": f"past-api-{token}"},
+            json={
+                "source_code": source.station_code,
+                "destination_code": destination.station_code,
+                "class_code": "SL",
+                "passengers": [{"name": "Past API Passenger", "age": 30}],
+            },
+        )
+        assert rejected.status_code == 409
+        assert rejected.json()["detail"]["code"] == "DEPARTURE_PASSED"
+
         with pytest.raises(InvalidJourney, match="already departed"):
             create_booking(db, run_id, BookingCreate(
                 source_code=source.station_code, destination_code=destination.station_code,
