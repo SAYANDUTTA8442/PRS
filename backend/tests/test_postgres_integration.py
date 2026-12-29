@@ -10,6 +10,8 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import delete, func, select
+from sqlalchemy.dialects.postgresql import Range
+from sqlalchemy.exc import IntegrityError
 
 from app.core.database import SessionLocal
 from app.models.entities import (
@@ -28,6 +30,7 @@ from app.schemas import BookingCreate
 from app.services.reservation_service import (
     IdempotencyConflict,
     ReservationConflict,
+    cancel_passenger,
     create_booking,
 )
 
@@ -273,3 +276,75 @@ def test_concurrent_overlapping_bookings_cannot_double_allocate(postgres_scenari
         assert occupancy_count == 1
     finally:
         verify.close()
+
+
+
+def test_cancellation_releases_berth_for_rebooking(postgres_scenario):
+    scenario = postgres_scenario
+    db = SessionLocal()
+    try:
+        first = create_booking(
+            db,
+            scenario["run_id"],
+            payload(scenario["source_code"], scenario["destination_code"], "Original Passenger"),
+            f"cancel-first-{uuid4().hex}",
+        )
+        passenger_id = first["passengers"][0]["passenger_id"]
+        cancelled = cancel_passenger(db, first["pnr"], passenger_id)
+        assert cancelled["reservation_status"] == "CANCELLED"
+        assert cancelled["booking_status"] == "CANCELLED"
+
+        replacement = create_booking(
+            db,
+            scenario["run_id"],
+            payload(scenario["source_code"], scenario["destination_code"], "Replacement Passenger"),
+            f"cancel-rebook-{uuid4().hex}",
+        )
+        assert replacement["passengers"][0]["berth_number"] == 1
+    finally:
+        db.close()
+
+
+def test_postgres_exclusion_constraint_rejects_overlapping_occupancy(postgres_scenario):
+    scenario = postgres_scenario
+    db = SessionLocal()
+    try:
+        booking_result = create_booking(
+            db,
+            scenario["run_id"],
+            payload(scenario["source_code"], scenario["destination_code"], "Constraint Passenger"),
+            f"constraint-{uuid4().hex}",
+        )
+        booking = db.execute(
+            select(Booking).where(Booking.pnr == booking_result["pnr"])
+        ).scalar_one()
+        extra_passenger = BookingPassenger(
+            booking_id=booking.booking_id,
+            passenger_name="Direct Constraint Probe",
+            age=30,
+            passenger_status="CONFIRMED",
+        )
+        db.add(extra_passenger)
+        db.flush()
+        extra_reservation = Reservation(
+            passenger_id=extra_passenger.passenger_id,
+            run_berth_id=scenario["berth_id"],
+            reservation_status="CONFIRMED",
+            from_sequence=1,
+            to_sequence=3,
+        )
+        db.add(extra_reservation)
+        db.flush()
+
+        with pytest.raises(IntegrityError):
+            with db.begin_nested():
+                db.add(
+                    BerthOccupancy(
+                        reservation_id=extra_reservation.reservation_id,
+                        run_berth_id=scenario["berth_id"],
+                        segment=Range(1, 3, bounds="[)"),
+                    )
+                )
+                db.flush()
+    finally:
+        db.close()
