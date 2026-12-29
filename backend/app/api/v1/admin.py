@@ -16,7 +16,7 @@ from app.models.entities import (
 )
 from app.schemas import (
     AdminLogin, AdminToken, AdminTrainRunResult, AdminUserResult,
-    RouteStopInput, RouteStopsReplace, StationCreate, StationResult,
+    RouteStopInput, RouteStopsReplace, StationCreate, StationResult, TrainRunCreate,
     TrainCreate, TrainResult,
 )
 from app.security import create_access_token, decode_access_token, verify_password
