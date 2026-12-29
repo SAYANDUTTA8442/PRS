@@ -277,6 +277,10 @@ def cancel_passenger(db: Session, pnr: str, passenger_id: int) -> dict:
         ).delete(synchronize_session=False)
         reservation.reservation_status = "CANCELLED"
         passenger.passenger_status = "CANCELLED"
+        # SessionLocal disables autoflush; persist the state change before querying
+        # for remaining confirmed passengers, otherwise this booking can be
+        # incorrectly reported as PARTIALLY_CANCELLED when its last passenger cancels.
+        db.flush()
 
         remaining = db.execute(
             select(Reservation.reservation_id)
