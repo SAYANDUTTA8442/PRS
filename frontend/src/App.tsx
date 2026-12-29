@@ -432,7 +432,15 @@ export default function App() {
     setBusy(true); setBooking(null)
     try {
       if (historyReference.trim().length < 15) throw new Error('Enter the private booking reference in the passenger dashboard first.')
-      setBooking(await request<Booking>(`/api/v1/bookings/${encodeURIComponent(lookupPnr.trim())}`, { headers: { 'X-Booking-Reference': historyReference.trim() } })); setMessage('PNR retrieved.')
+      const retrieved = await request<Booking>(`/api/v1/bookings/${encodeURIComponent(lookupPnr.trim())}`, { headers: { 'X-Booking-Reference': historyReference.trim() } })
+      setBooking(retrieved)
+      if (retrieved.booking_reference !== historyReference.trim()) {
+        const refs = Array.from(new Set([retrieved.booking_reference, ...savedReferences.filter(ref => ref !== historyReference.trim())]))
+        setHistoryReference(retrieved.booking_reference)
+        setSavedReferences(refs)
+        persistSavedReferences(refs)
+      }
+      setMessage('PNR retrieved.')
     }
     catch (e) { setMessage(e instanceof Error ? e.message : 'PNR lookup failed.') }
     finally { setBusy(false) }
@@ -442,15 +450,20 @@ export default function App() {
     const results = await Promise.allSettled(references.map(reference =>
       request<Booking[]>('/api/v1/passenger/bookings', { headers: { 'X-Booking-Reference': reference } }),
     ))
-    const validReferences = references.filter((_, index) => results[index].status === 'fulfilled')
     const batches = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : [])
+    const validReferences = Array.from(new Set(batches.flatMap(batch =>
+      batch.map(item => item.booking_reference).filter((value): value is string => typeof value === 'string' && value.length >= 15),
+    )))
     if (references.length > 0 && validReferences.length === 0) {
       throw new Error('None of the saved booking references could be verified. Check the reference and try again.')
     }
     const rows = batches.flat()
       .filter((item, index, all) => all.findIndex(other => other.pnr === item.pnr) === index)
       .sort((left, right) => right.ticket.journey_date.localeCompare(left.ticket.journey_date))
-    return { rows, validReferences }
+    const submittedReference = results[0]?.status === 'fulfilled'
+      ? (results[0].value[0]?.booking_reference || validReferences[0] || references[0])
+      : (validReferences[0] || references[0])
+    return { rows, validReferences, submittedReference }
   }
 
   async function loadHistory(reference = historyReference) {
@@ -459,8 +472,8 @@ export default function App() {
     setBusy(true)
     try {
       const refs = Array.from(new Set([credential, ...savedReferences]))
-      const { rows, validReferences } = await fetchHistoryRows(refs)
-      setHistory(rows); setHistoryReference(credential)
+      const { rows, validReferences, submittedReference } = await fetchHistoryRows(refs)
+      setHistory(rows); setHistoryReference(submittedReference)
       setSavedReferences(validReferences)
       const stored = persistSavedReferences(validReferences)
       setMessage(stored
@@ -475,16 +488,18 @@ export default function App() {
     if (!window.confirm(`Cancel ${booking.passengers.find(p => p.passenger_id === passengerId)?.passenger_name || 'this passenger'}? This releases the allocated berth.`)) return
     const currentBooking = booking
     setBusy(true)
+    let cancellationResult: { booking_status: string; reservation_status: string; booking_reference: string }
     try {
-      const cancellation = await request<{ booking_status: string; reservation_status: string }>(
+      cancellationResult = await request<{ booking_status: string; reservation_status: string; booking_reference: string }>(
         `/api/v1/bookings/${currentBooking.pnr}/passengers/${passengerId}`,
         { method: 'DELETE', headers: { 'X-Booking-Reference': currentBooking.booking_reference } },
       )
       setBooking({
         ...currentBooking,
-        status: cancellation.booking_status,
+        booking_reference: cancellationResult.booking_reference,
+        status: cancellationResult.booking_status,
         passengers: currentBooking.passengers.map(passenger => passenger.passenger_id === passengerId
-          ? { ...passenger, status: cancellation.reservation_status }
+          ? { ...passenger, status: cancellationResult.reservation_status }
           : passenger),
       })
     } catch (e) {
@@ -495,13 +510,18 @@ export default function App() {
     }
 
     try {
-      const refs = Array.from(new Set([currentBooking.booking_reference, ...savedReferences]))
+      const updatedReference = cancellationResult.booking_reference || currentBooking.booking_reference
+      const refs = Array.from(new Set([
+        updatedReference,
+        ...savedReferences.filter(reference => reference !== currentBooking.booking_reference),
+      ]))
       const [updatedBooking, historyResult] = await Promise.all([
-        request<Booking>(`/api/v1/bookings/${currentBooking.pnr}`, { headers: { 'X-Booking-Reference': currentBooking.booking_reference } }),
+        request<Booking>(`/api/v1/bookings/${currentBooking.pnr}`, { headers: { 'X-Booking-Reference': updatedReference } }),
         fetchHistoryRows(refs),
       ])
       setBooking(updatedBooking)
       setHistory(historyResult.rows)
+      setHistoryReference(updatedReference)
       setSavedReferences(historyResult.validReferences)
       const stored = persistSavedReferences(historyResult.validReferences)
       setMessage(stored
@@ -521,7 +541,7 @@ export default function App() {
       <nav><button className={mode === 'passenger' ? 'active' : ''} onClick={() => setMode('passenger')}>Passenger</button><button className={mode === 'admin' ? 'active' : ''} onClick={() => setMode('admin')}>Admin</button></nav>
     </header>
     <main>
-      <section className="hero"><p className="eyebrow">ACADEMIC PROTOTYPE · v0.9</p><h1>{mode === 'passenger' ? 'Plan your next journey.' : 'Train operations control.'}</h1><p>{mode === 'passenger' ? 'Search trains, check segment availability and make a prototype reservation.' : 'Manage route templates, run lifecycle, coach composition and berth inventory.'}</p></section>
+      <section className="hero"><p className="eyebrow">ACADEMIC PROTOTYPE · v0.9.3</p><h1>{mode === 'passenger' ? 'Plan your next journey.' : 'Train operations control.'}</h1><p>{mode === 'passenger' ? 'Search trains, check segment availability and make a prototype reservation.' : 'Manage route templates, run lifecycle, coach composition and berth inventory.'}</p></section>
       {mode === 'passenger' ? <>
         {pendingBookingAttempt && <section className="panel recovery-banner" role="alert"><div><strong>Booking confirmation needs attention</strong><p>A previous request may have reached the server even though this browser did not receive its confirmation. Retry the exact request with the same key before submitting another booking.</p></div><div className="recovery-actions"><button className="primary" onClick={retryPendingBooking} disabled={busy}>{busy ? 'Checking…' : 'Retry previous booking'}</button><button className="secondary" onClick={discardPendingBooking} disabled={busy}>Discard only after verification</button></div></section>}
         <section className="panel"><h2>Find trains</h2><div className="fields">

@@ -15,7 +15,8 @@ from app.schemas import (
 )
 from app.services.reservation_service import (
     CancellationNotAllowed, IdempotencyConflict, InvalidJourney, ReservationConflict,
-    booking_result, cancel_passenger, create_booking,
+    authenticate_booking_reference, booking_result, bookings_for_reference,
+    cancel_passenger, create_booking,
 )
 
 router = APIRouter()
@@ -166,7 +167,7 @@ def get_booking(
     booking = db.execute(select(Booking).where(Booking.pnr == pnr)).scalar_one_or_none()
     if not booking:
         raise HTTPException(status_code=404, detail={"code": "PNR_NOT_FOUND"})
-    if not __import__("secrets").compare_digest(booking.booking_reference, booking_reference):
+    if not authenticate_booking_reference(db, booking, booking_reference):
         raise HTTPException(status_code=403, detail={"code": "BOOKING_ACCESS_DENIED"})
     return booking_result(db, booking)
 
@@ -176,9 +177,7 @@ def passenger_booking_history(
     booking_reference: Annotated[str, Header(alias="X-Booking-Reference", min_length=15, max_length=40)],
     db: Session = Depends(get_db),
 ):
-    bookings = db.execute(
-        select(Booking).where(Booking.booking_reference == booking_reference).order_by(Booking.created_at.desc())
-    ).scalars().all()
+    bookings = bookings_for_reference(db, booking_reference)
     return [booking_result(db, item) for item in bookings]
 
 

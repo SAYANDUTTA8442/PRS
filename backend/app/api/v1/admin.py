@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import get_db
 from app.models.entities import (
-    AdminUser, AuditLog, BerthOccupancy, Booking, BookingPassenger, Reservation,
+    AdminUser, AuditLog, BookingEvent, BerthOccupancy, Booking, BookingPassenger, Reservation,
     RunBerth, RunCoach, RunStop, Station, Train, TrainRun, TrainStop,
 )
 from app.schemas import (
@@ -21,6 +21,7 @@ from app.schemas import (
     TrainCreate, TrainResult, RunStatusUpdate, RunCoachCreate, BerthLayoutReplace,
 )
 from app.security import create_access_token, decode_access_token, verify_password
+from app.observability import request_id_context
 
 router = APIRouter(prefix="/admin", tags=["Administration"])
 bearer = HTTPBearer(auto_error=False)
@@ -498,6 +499,17 @@ def transition_run_status(
                 update(Booking).where(Booking.booking_id.in_(booking_ids))
                 .values(booking_status="CANCELLED")
             )
+            request_id = request_id_context.get()
+            db.add_all([
+                BookingEvent(
+                    booking_id=booking_id,
+                    event_type="BOOKING_CANCELLED",
+                    actor_type="ADMIN",
+                    request_id=request_id if request_id != "-" else None,
+                    details={"reason": "train_run_cancelled", "run_id": run_id},
+                )
+                for booking_id in booking_ids
+            ])
 
     run.run_status = target
     record_audit(db, user, "TRANSITION_RUN", "TRAIN_RUN", str(run_id), {"from": current, "to": target})
@@ -620,6 +632,32 @@ def list_audit_logs(
             "action": row.action,
             "entity_type": row.entity_type,
             "entity_id": row.entity_id,
+            "details": row.details,
+            "created_at": row.created_at,
+        }
+        for row in rows
+    ]
+
+
+
+@router.get("/booking-events")
+def list_booking_events(
+    db: Session = Depends(get_db),
+    user: AdminUser = Depends(require_roles("ADMIN")),
+):
+    """Read passenger booking lifecycle events without exposing names or credentials."""
+    rows = db.execute(
+        select(BookingEvent)
+        .order_by(BookingEvent.created_at.desc(), BookingEvent.event_id.desc())
+        .limit(200)
+    ).scalars().all()
+    return [
+        {
+            "event_id": row.event_id,
+            "booking_id": row.booking_id,
+            "event_type": row.event_type,
+            "actor_type": row.actor_type,
+            "request_id": row.request_id,
             "details": row.details,
             "created_at": row.created_at,
         }

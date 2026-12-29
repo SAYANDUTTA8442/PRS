@@ -1,5 +1,6 @@
 import json
 import logging
+import sys
 
 from fastapi.testclient import TestClient
 
@@ -36,3 +37,37 @@ def test_request_logs_use_route_template_not_private_resource_identifier(caplog)
     assert record.http_route == "/bookings/{pnr}"
     assert private_pnr not in record.getMessage()
     assert private_pnr not in JsonLogFormatter().format(record)
+
+
+
+def test_metrics_endpoint_requires_dedicated_token(monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "metrics_token", "test-metrics-token-with-at-least-32-characters")
+    client = TestClient(app)
+    denied = client.get("/metrics")
+    assert denied.status_code == 401
+    allowed = client.get(
+        "/metrics",
+        headers={"Authorization": "Bearer test-metrics-token-with-at-least-32-characters"},
+    )
+    assert allowed.status_code == 200
+    assert "rail_prs_http_requests_total" in allowed.text
+
+
+
+def test_json_formatter_omits_exception_message_and_traceback():
+    try:
+        raise RuntimeError("private passenger data and SQL parameters")
+    except RuntimeError:
+        record = logging.LogRecord(
+            "test", logging.ERROR, __file__, 1, "Database operation failed", (), sys.exc_info()
+        )
+
+    formatted = JsonLogFormatter().format(record)
+    structured = json.loads(formatted)
+
+    assert structured["exception_type"] == "RuntimeError"
+    assert "private passenger data" not in formatted
+    assert "SQL parameters" not in formatted
+    assert "exception" not in structured

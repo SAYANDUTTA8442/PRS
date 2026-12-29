@@ -22,5 +22,9 @@ def test_passenger_booking_reference_and_request_id_headers_are_allowed_by_cors(
 
     response = client.get("/health", headers={"Origin": "http://localhost:5173"})
     assert response.status_code == 200
-    assert response.headers.get("access-control-expose-headers") == "X-Request-ID"
+    exposed_headers = response.headers.get("access-control-expose-headers", "").lower()
+    assert "x-request-id" in exposed_headers
+    assert "retry-after" in exposed_headers
+    assert "x-ratelimit-limit" in exposed_headers
+    assert "x-ratelimit-remaining" in exposed_headers
     assert response.headers.get("X-Request-ID")

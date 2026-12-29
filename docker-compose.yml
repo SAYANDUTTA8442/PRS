@@ -14,6 +14,27 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
 
   api:
     build: ./backend
@@ -21,11 +42,31 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://railprs:change-me-local@db:5432/railprs}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      RATE_LIMIT_REDIS_URL: ${RATE_LIMIT_REDIS_URL:-redis://redis:6379/0}
+      RATE_LIMIT_ADMIN_LOGIN_PER_MINUTE: ${RATE_LIMIT_ADMIN_LOGIN_PER_MINUTE:-5}
+      RATE_LIMIT_BOOKING_PER_MINUTE: ${RATE_LIMIT_BOOKING_PER_MINUTE:-10}
+      RATE_LIMIT_PNR_PER_MINUTE: ${RATE_LIMIT_PNR_PER_MINUTE:-30}
+      RATE_LIMIT_CANCELLATION_PER_MINUTE: ${RATE_LIMIT_CANCELLATION_PER_MINUTE:-10}
+      BOOKING_REFERENCE_PEPPER: ${BOOKING_REFERENCE_PEPPER:-${JWT_SECRET_KEY:-}}
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
     ports:
       - "8000:8000"
     depends_on:
       db:
         condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     volumes:
       - ./backend:/app
 
@@ -36,7 +77,38 @@ services:
     ports:
       - "5173:5173"
     depends_on:
-      - api
+      api:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles: ["monitoring"]
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--config.expand-env"
+      - "--storage.tsdb.retention.time=15d"
+    environment:
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    depends_on:
+      api:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
 
 volumes:
   postgres_data:
+  redis_data:
+  prometheus_data:

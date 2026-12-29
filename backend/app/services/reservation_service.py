@@ -2,12 +2,13 @@ import hashlib
 import json
 import secrets
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import Range
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.entities import (
+    BookingEvent,
     BerthOccupancy,
     Booking,
     BookingPassenger,
@@ -20,6 +21,8 @@ from app.models.entities import (
     TrainRun,
 )
 from app.schemas import BookingCreate
+from app.observability import request_id_context
+from app.security import legacy_booking_reference_digest
 
 
 class ReservationConflict(Exception):
@@ -52,6 +55,70 @@ def _new_pnr() -> str:
 
 def _new_booking_reference() -> str:
     return "RPRS-" + secrets.token_hex(16).upper()
+
+
+def authorize_booking_reference(booking: Booking, supplied_reference: str) -> bool:
+    """Authorize a current reference or consume its one-time legacy upgrade verifier.
+
+    Callers changing a legacy reference must persist the mutated booking in the
+    same transaction as their operation. Cancellation calls this while holding
+    the booking row lock.
+    """
+    if secrets.compare_digest(booking.booking_reference, supplied_reference):
+        return True
+    if not booking.legacy_booking_reference_hash:
+        return False
+    candidate = legacy_booking_reference_digest(supplied_reference)
+    if not secrets.compare_digest(booking.legacy_booking_reference_hash, candidate):
+        return False
+    booking.booking_reference = _new_booking_reference()
+    booking.legacy_booking_reference_hash = None
+    return True
+
+
+def authenticate_booking_reference(db: Session, booking: Booking, supplied_reference: str) -> bool:
+    """Verify a passenger credential, atomically upgrading a legacy reference."""
+    if secrets.compare_digest(booking.booking_reference, supplied_reference):
+        return True
+    if not booking.legacy_booking_reference_hash:
+        return False
+    candidate = legacy_booking_reference_digest(supplied_reference)
+    if not secrets.compare_digest(booking.legacy_booking_reference_hash, candidate):
+        return False
+    replacement = _new_booking_reference()
+    changed = db.execute(
+        update(Booking)
+        .where(
+            Booking.booking_id == booking.booking_id,
+            Booking.legacy_booking_reference_hash == candidate,
+        )
+        .values(
+            booking_reference=replacement,
+            legacy_booking_reference_hash=None,
+        )
+    ).rowcount
+    if changed != 1:
+        db.rollback()
+        db.refresh(booking)
+        return False
+    db.commit()
+    db.refresh(booking)
+    return True
+
+
+def bookings_for_reference(db: Session, supplied_reference: str) -> list[Booking]:
+    current = db.execute(
+        select(Booking).where(Booking.booking_reference == supplied_reference)
+    ).scalars().all()
+    if current:
+        return current
+    candidate = legacy_booking_reference_digest(supplied_reference)
+    legacy = db.execute(
+        select(Booking).where(Booking.legacy_booking_reference_hash == candidate)
+    ).scalar_one_or_none()
+    if legacy is None or not authenticate_booking_reference(db, legacy, supplied_reference):
+        return []
+    return [legacy]
 
 
 def _passenger_result(db: Session, passenger: BookingPassenger) -> dict:
@@ -263,6 +330,13 @@ def create_booking(db: Session, run_id: int, payload: BookingCreate, idempotency
                         f"for passenger {passenger.passenger_name}."
                     )
 
+            db.add(BookingEvent(
+                booking_id=booking.booking_id,
+                event_type="BOOKING_CONFIRMED",
+                actor_type="PASSENGER",
+                request_id=request_id_context.get() if request_id_context.get() != "-" else None,
+                details={"passenger_count": len(payload.passengers), "class_code": payload.class_code},
+            ))
             db.flush()
             return booking_result(db, booking)
     except IntegrityError as exc:
@@ -308,9 +382,7 @@ def cancel_passenger(db: Session, pnr: str, passenger_id: int, booking_reference
         if booking is None or booking.run_id != run.run_id:
             raise InvalidJourney("PNR not found.")
 
-        if booking_reference is not None and not secrets.compare_digest(
-            booking.booking_reference, booking_reference
-        ):
+        if booking_reference is not None and not authorize_booking_reference(booking, booking_reference):
             raise InvalidJourney("Booking reference does not authorize this cancellation.")
 
         passenger = db.execute(
@@ -341,6 +413,7 @@ def cancel_passenger(db: Session, pnr: str, passenger_id: int, booking_reference
                 "passenger_id": passenger_id,
                 "reservation_status": "CANCELLED",
                 "booking_status": booking.booking_status,
+                "booking_reference": booking.booking_reference,
             }
 
         if run.run_status != "SCHEDULED":
@@ -380,10 +453,27 @@ def cancel_passenger(db: Session, pnr: str, passenger_id: int, booking_reference
             .limit(1)
         ).first()
         booking.booking_status = "PARTIALLY_CANCELLED" if remaining else "CANCELLED"
+        request_id = request_id_context.get()
+        db.add(BookingEvent(
+            booking_id=booking.booking_id,
+            event_type="PASSENGER_CANCELLED",
+            actor_type="PASSENGER",
+            request_id=request_id if request_id != "-" else None,
+            details={"passenger_id": passenger_id, "booking_status": booking.booking_status},
+        ))
+        if booking.booking_status == "CANCELLED":
+            db.add(BookingEvent(
+                booking_id=booking.booking_id,
+                event_type="BOOKING_CANCELLED",
+                actor_type="PASSENGER",
+                request_id=request_id if request_id != "-" else None,
+                details={"reason": "all_passengers_cancelled"},
+            ))
         db.flush()
         return {
             "pnr": pnr,
             "passenger_id": passenger_id,
             "reservation_status": reservation.reservation_status,
             "booking_status": booking.booking_status,
+            "booking_reference": booking.booking_reference,
         }
