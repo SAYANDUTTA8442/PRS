@@ -408,7 +408,6 @@ def cancel_passenger(db: Session, pnr: str, passenger_id: int, booking_reference
             )
         )
         reservation.reservation_status = "CANCELLED"
-        reservation.run_berth_id = None
         passenger.passenger_status = "CANCELLED"
         # SessionLocal disables autoflush; persist the state change before querying
         # for remaining confirmed passengers, otherwise the last cancellation can
