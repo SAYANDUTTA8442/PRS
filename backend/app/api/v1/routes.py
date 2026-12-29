@@ -15,7 +15,7 @@ from app.schemas import (
     TrainSearchResult,
 )
 from app.services.reservation_service import (
-    CancellationNotAllowed, IdempotencyConflict, InvalidJourney, ReservationConflict,
+    CancellationNotAllowed, DeparturePassed, IdempotencyConflict, InvalidJourney, ReservationConflict,
     authenticate_booking_reference, booking_result, bookings_for_reference,
     cancel_passenger, create_booking,
 )
@@ -160,6 +160,8 @@ def book_train(
         raise HTTPException(status_code=409, detail={"code": "IDEMPOTENCY_KEY_REUSED", "message": str(exc)}) from exc
     except ReservationConflict as exc:
         raise HTTPException(status_code=409, detail={"code": "NO_INVENTORY", "message": str(exc)}) from exc
+    except DeparturePassed as exc:
+        raise HTTPException(status_code=409, detail={"code": "DEPARTURE_PASSED", "message": str(exc)}) from exc
     except InvalidJourney as exc:
         raise HTTPException(status_code=400, detail={"code": "INVALID_BOOKING", "message": str(exc)}) from exc
 
