@@ -23,7 +23,6 @@ export default function App() {
   const [busy, setBusy] = useState(false)
   const [adminUsername, setAdminUsername] = useState('')
   const [adminPassword, setAdminPassword] = useState('')
-  const [adminToken, setAdminToken] = useState('')
   const [adminUser, setAdminUser] = useState<AdminUser | null>(null)
   const [adminOverview, setAdminOverview] = useState<AdminOverview | null>(null)
 
@@ -41,7 +40,7 @@ export default function App() {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: adminUsername, password: adminPassword }),
       })
-      setAdminToken(result.access_token); setAdminUser(result.user); setAdminPassword('')
+      setAdminUser(result.user); setAdminPassword('')
       const overview = await request<AdminOverview>('/api/v1/admin/overview', { headers: { Authorization: `Bearer ${result.access_token}` } })
       setAdminOverview(overview); setMessage('Authenticated. Operational data loaded.')
     } catch (e) { setMessage(e instanceof Error ? e.message : 'Admin login failed.') }
@@ -49,7 +48,7 @@ export default function App() {
   }
 
   function adminLogout() {
-    setAdminToken(''); setAdminUser(null); setAdminOverview(null); setAdminPassword('')
+    setAdminUser(null); setAdminOverview(null); setAdminPassword('')
     setMessage('Signed out of the administration workspace.')
   }
 
