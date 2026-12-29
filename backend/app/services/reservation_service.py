@@ -42,6 +42,10 @@ class InvalidJourney(Exception):
     """The requested run or station sequence is invalid."""
 
 
+class DeparturePassed(InvalidJourney):
+    """The requested source station has already departed."""
+
+
 class CancellationNotAllowed(Exception):
     """The reservation cannot be cancelled in the run's current lifecycle state."""
 
@@ -227,7 +231,7 @@ def create_booking(db: Session, run_id: int, payload: BookingCreate, idempotency
                 )
 
             if source.departure_time is None or source.departure_time <= datetime.now(INDIA_TZ):
-                raise InvalidJourney("The selected train has already departed from the source station.")
+                raise DeparturePassed("The selected train has already departed from the source station.")
 
             booking = Booking(
                 pnr=_new_pnr(),
