@@ -1,16 +1,22 @@
 import hashlib
 import json
 import secrets
-from dataclasses import dataclass
 
-from sqlalchemy import and_, exists, select
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import Range
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.entities import (
-    BerthOccupancy, Booking, BookingPassenger, Reservation, RunBerth,
-    RunCoach, RunStop, Station, TrainRun,
+    BerthOccupancy,
+    Booking,
+    BookingPassenger,
+    Reservation,
+    RunBerth,
+    RunCoach,
+    RunStop,
+    Station,
+    TrainRun,
 )
 from app.schemas import BookingCreate
 
@@ -27,8 +33,11 @@ class InvalidJourney(Exception):
     """The requested run or station sequence is invalid."""
 
 
-def _request_hash(payload: BookingCreate) -> str:
-    canonical = json.dumps(payload.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+def _request_hash(payload: BookingCreate, run_id: int) -> str:
+    # The run_id is part of the identity of a reservation request. Omitting it
+    # could incorrectly replay a previous booking on a different train date.
+    canonical_payload = {"run_id": run_id, "booking": payload.model_dump(mode="json")}
+    canonical = json.dumps(canonical_payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -61,14 +70,15 @@ def _passenger_result(db: Session, passenger: BookingPassenger) -> dict:
 
 def booking_result(db: Session, booking: Booking) -> dict:
     passengers = db.execute(
-        select(BookingPassenger).where(BookingPassenger.booking_id == booking.booking_id)
+        select(BookingPassenger)
+        .where(BookingPassenger.booking_id == booking.booking_id)
         .order_by(BookingPassenger.passenger_id)
     ).scalars().all()
     return {
         "pnr": booking.pnr,
         "status": booking.booking_status,
         "passenger_count": len(passengers),
-        "passengers": [_passenger_result(db, p) for p in passengers],
+        "passengers": [_passenger_result(db, passenger) for passenger in passengers],
     }
 
 
@@ -76,7 +86,7 @@ def create_booking(db: Session, run_id: int, payload: BookingCreate, idempotency
     if not idempotency_key or len(idempotency_key) > 100:
         raise InvalidJourney("A valid Idempotency-Key header (1–100 characters) is required.")
 
-    digest = _request_hash(payload)
+    digest = _request_hash(payload, run_id)
     try:
         with db.begin():
             existing = db.execute(
@@ -84,7 +94,9 @@ def create_booking(db: Session, run_id: int, payload: BookingCreate, idempotency
             ).scalar_one_or_none()
             if existing:
                 if existing.request_hash != digest:
-                    raise IdempotencyConflict("Idempotency key was already used with a different request.")
+                    raise IdempotencyConflict(
+                        "Idempotency key was already used with a different request."
+                    )
                 return booking_result(db, existing)
 
             run = db.get(TrainRun, run_id)
@@ -92,23 +104,38 @@ def create_booking(db: Session, run_id: int, payload: BookingCreate, idempotency
                 raise InvalidJourney("Train run does not exist or is not open for booking.")
 
             source = db.execute(
-                select(RunStop).join(Station, Station.station_id == RunStop.station_id)
-                .where(RunStop.run_id == run_id, Station.station_code == payload.source_code)
+                select(RunStop)
+                .join(Station, Station.station_id == RunStop.station_id)
+                .where(
+                    RunStop.run_id == run_id,
+                    Station.station_code == payload.source_code,
+                )
             ).scalar_one_or_none()
             destination = db.execute(
-                select(RunStop).join(Station, Station.station_id == RunStop.station_id)
-                .where(RunStop.run_id == run_id, Station.station_code == payload.destination_code)
+                select(RunStop)
+                .join(Station, Station.station_id == RunStop.station_id)
+                .where(
+                    RunStop.run_id == run_id,
+                    Station.station_code == payload.destination_code,
+                )
             ).scalar_one_or_none()
             if not source or not destination or source.stop_sequence >= destination.stop_sequence:
-                raise InvalidJourney("Source and destination must be valid stops in forward route order.")
+                raise InvalidJourney(
+                    "Source and destination must be valid stops in forward route order."
+                )
 
             booking = Booking(
-                pnr=_new_pnr(), idempotency_key=idempotency_key, request_hash=digest,
-                run_id=run_id, source_station_id=source.station_id,
+                pnr=_new_pnr(),
+                idempotency_key=idempotency_key,
+                request_hash=digest,
+                run_id=run_id,
+                source_station_id=source.station_id,
                 destination_station_id=destination.station_id,
                 source_sequence=source.stop_sequence,
                 destination_sequence=destination.stop_sequence,
-                class_code=payload.class_code, booking_status="CONFIRMED", total_fare=0,
+                class_code=payload.class_code,
+                booking_status="CONFIRMED",
+                total_fare=0,
             )
             db.add(booking)
             db.flush()
@@ -128,25 +155,35 @@ def create_booking(db: Session, run_id: int, payload: BookingCreate, idempotency
                 candidates = db.execute(
                     select(RunBerth.run_berth_id)
                     .join(RunCoach, RunCoach.run_coach_id == RunBerth.run_coach_id)
-                    .where(RunCoach.run_id == run_id, RunCoach.class_code == payload.class_code)
+                    .where(
+                        RunCoach.run_id == run_id,
+                        RunCoach.class_code == payload.class_code,
+                    )
                     .order_by(RunBerth.run_berth_id)
                 ).scalars().all()
 
                 allocated = False
-                requested_segment = Range(source.stop_sequence, destination.stop_sequence, "[)")
+                requested_segment = Range(
+                    source.stop_sequence, destination.stop_sequence, bounds="[)"
+                )
                 for berth_id in candidates:
-                    # Serialize allocation attempts on each physical berth across API workers.
+                    # Lock the physical berth row. This serializes allocation attempts
+                    # across separate API workers and app instances.
                     locked_berth = db.execute(
-                        select(RunBerth).where(RunBerth.run_berth_id == berth_id).with_for_update()
+                        select(RunBerth)
+                        .where(RunBerth.run_berth_id == berth_id)
+                        .with_for_update()
                     ).scalar_one_or_none()
                     if not locked_berth:
                         continue
 
                     conflict = db.execute(
-                        select(BerthOccupancy.occupancy_id).where(
+                        select(BerthOccupancy.occupancy_id)
+                        .where(
                             BerthOccupancy.run_berth_id == berth_id,
                             BerthOccupancy.segment.op("&&")(requested_segment),
-                        ).limit(1)
+                        )
+                        .limit(1)
                     ).first()
                     if conflict:
                         continue
@@ -160,68 +197,98 @@ def create_booking(db: Session, run_id: int, payload: BookingCreate, idempotency
                     )
                     db.add(reservation)
                     db.flush()
-                    db.add(BerthOccupancy(
-                        reservation_id=reservation.reservation_id,
-                        run_berth_id=berth_id,
-                        segment=requested_segment,
-                    ))
+                    db.add(
+                        BerthOccupancy(
+                            reservation_id=reservation.reservation_id,
+                            run_berth_id=berth_id,
+                            segment=requested_segment,
+                        )
+                    )
                     db.flush()
                     allocated = True
                     break
 
                 if not allocated:
                     raise ReservationConflict(
-                        f"No confirmed {payload.class_code} berth is available for passenger {passenger.passenger_name}."
+                        f"No confirmed {payload.class_code} berth is available "
+                        f"for passenger {passenger.passenger_name}."
                     )
 
             db.flush()
             return booking_result(db, booking)
     except IntegrityError as exc:
         db.rollback()
-        # Concurrent retries with the same key may race on the unique idempotency constraint.
+        # Concurrent requests can race on the unique idempotency constraint.
         existing = db.execute(
             select(Booking).where(Booking.idempotency_key == idempotency_key)
         ).scalar_one_or_none()
         if existing:
             if existing.request_hash != digest:
-                raise IdempotencyConflict("Idempotency key was already used with a different request.") from exc
+                raise IdempotencyConflict(
+                    "Idempotency key was already used with a different request."
+                ) from exc
             return booking_result(db, existing)
-        raise ReservationConflict("Inventory changed during allocation. Retry the booking request with the same idempotency key.") from exc
+        raise ReservationConflict(
+            "Inventory changed during allocation. Retry using the same idempotency key."
+        ) from exc
 
 
 def cancel_passenger(db: Session, pnr: str, passenger_id: int) -> dict:
     with db.begin():
-        booking = db.execute(select(Booking).where(Booking.pnr == pnr).with_for_update()).scalar_one_or_none()
+        booking = db.execute(
+            select(Booking).where(Booking.pnr == pnr).with_for_update()
+        ).scalar_one_or_none()
         if not booking:
             raise InvalidJourney("PNR not found.")
+
         passenger = db.execute(
-            select(BookingPassenger).where(
+            select(BookingPassenger)
+            .where(
                 BookingPassenger.booking_id == booking.booking_id,
                 BookingPassenger.passenger_id == passenger_id,
-            ).with_for_update()
+            )
+            .with_for_update()
         ).scalar_one_or_none()
         if not passenger:
             raise InvalidJourney("Passenger does not belong to this PNR.")
+
         reservation = db.execute(
-            select(Reservation).where(Reservation.passenger_id == passenger_id).with_for_update()
+            select(Reservation)
+            .where(Reservation.passenger_id == passenger_id)
+            .with_for_update()
         ).scalar_one_or_none()
         if not reservation:
             raise InvalidJourney("Reservation record not found.")
-        if reservation.reservation_status == "CANCELLED":
-            return {"pnr": pnr, "passenger_id": passenger_id, "reservation_status": "CANCELLED", "booking_status": booking.booking_status}
-        if reservation.reservation_status != "CONFIRMED":
-            raise InvalidJourney("Only confirmed reservations can be cancelled in this prototype.")
 
-        db.query(BerthOccupancy).filter(BerthOccupancy.reservation_id == reservation.reservation_id).delete(synchronize_session=False)
+        if reservation.reservation_status == "CANCELLED":
+            return {
+                "pnr": pnr,
+                "passenger_id": passenger_id,
+                "reservation_status": "CANCELLED",
+                "booking_status": booking.booking_status,
+            }
+        if reservation.reservation_status != "CONFIRMED":
+            raise InvalidJourney(
+                "Only confirmed reservations can be cancelled in this prototype."
+            )
+
+        db.query(BerthOccupancy).filter(
+            BerthOccupancy.reservation_id == reservation.reservation_id
+        ).delete(synchronize_session=False)
         reservation.reservation_status = "CANCELLED"
         passenger.passenger_status = "CANCELLED"
+
         remaining = db.execute(
-            select(Reservation.reservation_id).join(
-                BookingPassenger, BookingPassenger.passenger_id == Reservation.passenger_id
-            ).where(
+            select(Reservation.reservation_id)
+            .join(
+                BookingPassenger,
+                BookingPassenger.passenger_id == Reservation.passenger_id,
+            )
+            .where(
                 BookingPassenger.booking_id == booking.booking_id,
                 Reservation.reservation_status == "CONFIRMED",
-            ).limit(1)
+            )
+            .limit(1)
         ).first()
         booking.booking_status = "PARTIALLY_CANCELLED" if remaining else "CANCELLED"
         db.flush()
