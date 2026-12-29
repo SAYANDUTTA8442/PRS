@@ -169,8 +169,8 @@ def test_same_idempotency_key_replays_same_booking(postgres_scenario):
     assert second["ticket"]["train_name"] == "Integration Test Express"
     assert second["ticket"]["source_code"] == scenario["source_code"]
     assert second["ticket"]["destination_code"] == scenario["destination_code"]
-    assert second["ticket"]["source_departure_time"].strftime("%H:%M") == "08:00"
-    assert second["ticket"]["destination_arrival_time"].strftime("%H:%M") == "11:30"
+    assert second["ticket"]["source_departure_time"].astimezone(ZoneInfo("Asia/Kolkata")).strftime("%H:%M") == "08:00"
+    assert second["ticket"]["destination_arrival_time"].astimezone(ZoneInfo("Asia/Kolkata")).strftime("%H:%M") == "11:30"
     assert second["ticket"]["class_code"] == "SL"
     assert second["ticket"]["total_fare"] == "0.00"
     assert second["passengers"][0]["age"] == 28
