@@ -86,6 +86,7 @@ class Booking(Base):
     __table_args__ = (CheckConstraint("source_sequence < destination_sequence"),)
     booking_id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
     pnr: Mapped[str] = mapped_column(String(16), unique=True, nullable=False)
+    booking_reference: Mapped[str] = mapped_column(String(20), unique=True, nullable=False)
     idempotency_key: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
     request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     run_id: Mapped[int] = mapped_column(ForeignKey("train_runs.run_id"), nullable=False)
