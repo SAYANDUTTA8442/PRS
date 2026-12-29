@@ -114,6 +114,7 @@ class CancellationResponse(BaseModel):
     passenger_id: int
     reservation_status: str
     booking_status: str
+    booking_reference: str
 
 
 class AdminLogin(BaseModel):

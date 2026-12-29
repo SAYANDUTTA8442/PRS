@@ -99,3 +99,7 @@ jobs:
         run: npm install --no-audit --no-fund
       - name: Build
         run: npm run build
+      - name: Install Chromium for browser workflow tests
+        run: npx playwright install --with-deps chromium
+      - name: Run passenger workflow end-to-end tests
+        run: npm run test:e2e

@@ -18,6 +18,7 @@ from app.core.database import SessionLocal
 from app.models.entities import (
     BerthOccupancy,
     Booking,
+    BookingEvent,
     BookingPassenger,
     Reservation,
     RunBerth,
@@ -28,12 +29,12 @@ from app.models.entities import (
     TrainRun,
 )
 from app.schemas import BookingCreate
+from app.security import legacy_booking_reference_digest
 from app.services.reservation_service import (
     CancellationNotAllowed,
     IdempotencyConflict,
     ReservationConflict,
-    cancel_passenger,
-    create_booking,
+    authenticate_booking_reference, cancel_passenger, create_booking,
 )
 
 
@@ -123,6 +124,7 @@ def postgres_scenario():
         cleanup.execute(delete(BerthOccupancy).where(BerthOccupancy.run_berth_id.in_(berth_ids)))
         cleanup.execute(delete(Reservation).where(Reservation.run_berth_id.in_(berth_ids)))
         cleanup.execute(delete(BookingPassenger).where(BookingPassenger.booking_id.in_(booking_ids)))
+        cleanup.execute(delete(BookingEvent).where(BookingEvent.booking_id.in_(booking_ids)))
         cleanup.execute(delete(Booking).where(Booking.run_id == run_id))
         cleanup.execute(delete(RunBerth).where(RunBerth.run_coach_id.in_(coach_ids)))
         cleanup.execute(delete(RunCoach).where(RunCoach.run_id == run_id))
@@ -570,5 +572,73 @@ def test_postgres_exclusion_constraint_rejects_overlapping_occupancy(postgres_sc
                     )
                 )
                 db.flush()
+    finally:
+        db.close()
+
+
+
+def test_legacy_booking_reference_is_upgraded_once(postgres_scenario):
+    scenario = postgres_scenario
+    db = SessionLocal()
+    try:
+        created = create_booking(
+            db,
+            scenario["run_id"],
+            payload(scenario["source_code"], scenario["destination_code"]),
+            f"legacy-{uuid4().hex}",
+        )
+        booking = db.execute(select(Booking).where(Booking.pnr == created["pnr"])).scalar_one()
+        legacy_reference = "RPRS-" + uuid4().hex[:10].upper()
+        booking.booking_reference = legacy_reference
+        booking.legacy_booking_reference_hash = legacy_booking_reference_digest(legacy_reference)
+        db.commit()
+        db.refresh(booking)
+
+        assert authenticate_booking_reference(db, booking, legacy_reference) is True
+        upgraded = booking.booking_reference
+        assert upgraded.startswith("RPRS-")
+        assert len(upgraded) == 37
+        assert upgraded != legacy_reference
+        assert booking.legacy_booking_reference_hash is None
+
+        assert authenticate_booking_reference(db, booking, legacy_reference) is False
+        assert authenticate_booking_reference(db, booking, upgraded) is True
+        events = db.execute(
+            select(BookingEvent).where(BookingEvent.booking_id == booking.booking_id)
+        ).scalars().all()
+        assert [event.event_type for event in events] == ["BOOKING_CONFIRMED"]
+        assert "passenger_name" not in events[0].details
+    finally:
+        db.close()
+
+
+def test_booking_and_cancellation_events_commit_with_business_changes(postgres_scenario):
+    scenario = postgres_scenario
+    db = SessionLocal()
+    try:
+        created = create_booking(
+            db,
+            scenario["run_id"],
+            payload(scenario["source_code"], scenario["destination_code"]),
+            f"events-{uuid4().hex}",
+        )
+        booking = db.execute(select(Booking).where(Booking.pnr == created["pnr"])).scalar_one()
+        passenger = db.execute(
+            select(BookingPassenger).where(BookingPassenger.booking_id == booking.booking_id)
+        ).scalar_one()
+        booking_events = db.execute(
+            select(BookingEvent).where(BookingEvent.booking_id == booking.booking_id)
+        ).scalars().all()
+        assert [event.event_type for event in booking_events] == ["BOOKING_CONFIRMED"]
+
+        cancelled = cancel_passenger(db, booking.pnr, passenger.passenger_id, booking.booking_reference)
+        assert cancelled["booking_status"] == "CANCELLED"
+        assert cancelled["booking_reference"] == booking.booking_reference
+        event_types = db.execute(
+            select(BookingEvent.event_type)
+            .where(BookingEvent.booking_id == booking.booking_id)
+            .order_by(BookingEvent.event_id)
+        ).scalars().all()
+        assert event_types == ["BOOKING_CONFIRMED", "PASSENGER_CANCELLED", "BOOKING_CANCELLED"]
     finally:
         db.close()

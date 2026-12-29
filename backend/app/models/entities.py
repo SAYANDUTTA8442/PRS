@@ -1,6 +1,6 @@
 from sqlalchemy import (
     BigInteger, Boolean, CheckConstraint, Date, DateTime, ForeignKey,
-    Identity, Integer, Numeric, String, Time, UniqueConstraint, func
+    Identity, Index, Integer, Numeric, String, Time, UniqueConstraint, func
 )
 from sqlalchemy.dialects.postgresql import INT4RANGE, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -87,6 +87,7 @@ class Booking(Base):
     booking_id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
     pnr: Mapped[str] = mapped_column(String(16), unique=True, nullable=False)
     booking_reference: Mapped[str] = mapped_column(String(40), unique=True, nullable=False)
+    legacy_booking_reference_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     idempotency_key: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
     request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     run_id: Mapped[int] = mapped_column(ForeignKey("train_runs.run_id"), nullable=False)
@@ -153,5 +154,20 @@ class AuditLog(Base):
     action: Mapped[str] = mapped_column(String(40), nullable=False)
     entity_type: Mapped[str] = mapped_column(String(40), nullable=False)
     entity_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    details: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    created_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class BookingEvent(Base):
+    """Append-only passenger business events; intentionally excludes PII and credentials."""
+    __tablename__ = "booking_events"
+    __table_args__ = (
+        Index("ix_booking_events_booking_created_at", "booking_id", "created_at"),
+    )
+    event_id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    booking_id: Mapped[int] = mapped_column(ForeignKey("bookings.booking_id"), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    actor_type: Mapped[str] = mapped_column(String(20), default="PASSENGER", nullable=False)
+    request_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     details: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
     created_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)

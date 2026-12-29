@@ -1,4 +1,6 @@
 from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
 from typing import Any
 
 import jwt
@@ -48,3 +50,21 @@ def decode_access_token(token: str) -> dict[str, Any]:
         audience="rail-prs-admin",
         options={"require": ["sub", "exp", "iat", "iss", "aud"]},
     )
+
+
+def legacy_booking_reference_digest(reference: str) -> str:
+    """Return a keyed verifier for a pre-v0.9.3 reference.
+
+    The pepper must remain stable until every legacy reference has been upgraded.
+    A plain SHA-256 digest would allow offline enumeration of the old 40-bit space.
+    """
+    pepper = settings.booking_reference_pepper or settings.jwt_secret_key
+    if len(pepper) < 32:
+        raise RuntimeError(
+            "Set BOOKING_REFERENCE_PEPPER (32+ characters) before applying migration 0007."
+        )
+    return hmac.new(
+        pepper.encode("utf-8"),
+        reference.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()

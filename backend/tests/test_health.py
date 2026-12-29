@@ -1,4 +1,5 @@
 from fastapi.testclient import TestClient
+
 from app.main import app
 
 
@@ -8,15 +9,16 @@ def test_health():
     assert response.json() == {
         "status": "ok",
         "service": "rail-prs-api",
-        "version": "0.9.0",
+        "version": "0.9.3",
     }
 
 
-def test_readiness_checks_database():
+def test_readiness_checks_database_and_rate_limiter():
     response = TestClient(app).get("/health/ready")
     assert response.status_code == 200
     assert response.json() == {
         "status": "ready",
         "database": "ok",
-        "version": "0.9.0",
+        "rate_limiter": "ok",
+        "version": "0.9.3",
     }

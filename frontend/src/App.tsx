@@ -432,7 +432,15 @@ export default function App() {
     setBusy(true); setBooking(null)
     try {
       if (historyReference.trim().length < 15) throw new Error('Enter the private booking reference in the passenger dashboard first.')
-      setBooking(await request<Booking>(`/api/v1/bookings/${encodeURIComponent(lookupPnr.trim())}`, { headers: { 'X-Booking-Reference': historyReference.trim() } })); setMessage('PNR retrieved.')
+      const retrieved = await request<Booking>(`/api/v1/bookings/${encodeURIComponent(lookupPnr.trim())}`, { headers: { 'X-Booking-Reference': historyReference.trim() } })
+      setBooking(retrieved)
+      if (retrieved.booking_reference !== historyReference.trim()) {
+        const refs = Array.from(new Set([retrieved.booking_reference, ...savedReferences.filter(ref => ref !== historyReference.trim())]))
+        setHistoryReference(retrieved.booking_reference)
+        setSavedReferences(refs)
+        persistSavedReferences(refs)
+      }
+      setMessage('PNR retrieved.')
     }
     catch (e) { setMessage(e instanceof Error ? e.message : 'PNR lookup failed.') }
     finally { setBusy(false) }
@@ -459,8 +467,8 @@ export default function App() {
     setBusy(true)
     try {
       const refs = Array.from(new Set([credential, ...savedReferences]))
-      const { rows, validReferences } = await fetchHistoryRows(refs)
-      setHistory(rows); setHistoryReference(credential)
+      const { rows, validReferences, submittedReference } = await fetchHistoryRows(refs)
+      setHistory(rows); setHistoryReference(submittedReference)
       setSavedReferences(validReferences)
       const stored = persistSavedReferences(validReferences)
       setMessage(stored
@@ -476,12 +484,13 @@ export default function App() {
     const currentBooking = booking
     setBusy(true)
     try {
-      const cancellation = await request<{ booking_status: string; reservation_status: string }>(
+      const cancellation = await request<{ booking_status: string; reservation_status: string; booking_reference: string }>(
         `/api/v1/bookings/${currentBooking.pnr}/passengers/${passengerId}`,
         { method: 'DELETE', headers: { 'X-Booking-Reference': currentBooking.booking_reference } },
       )
       setBooking({
         ...currentBooking,
+        booking_reference: cancellation.booking_reference,
         status: cancellation.booking_status,
         passengers: currentBooking.passengers.map(passenger => passenger.passenger_id === passengerId
           ? { ...passenger, status: cancellation.reservation_status }
@@ -495,13 +504,18 @@ export default function App() {
     }
 
     try {
-      const refs = Array.from(new Set([currentBooking.booking_reference, ...savedReferences]))
+      const updatedReference = cancellation.booking_reference || currentBooking.booking_reference
+      const refs = Array.from(new Set([
+        updatedReference,
+        ...savedReferences.filter(reference => reference !== currentBooking.booking_reference),
+      ]))
       const [updatedBooking, historyResult] = await Promise.all([
-        request<Booking>(`/api/v1/bookings/${currentBooking.pnr}`, { headers: { 'X-Booking-Reference': currentBooking.booking_reference } }),
+        request<Booking>(`/api/v1/bookings/${currentBooking.pnr}`, { headers: { 'X-Booking-Reference': updatedReference } }),
         fetchHistoryRows(refs),
       ])
       setBooking(updatedBooking)
       setHistory(historyResult.rows)
+      setHistoryReference(updatedReference)
       setSavedReferences(historyResult.validReferences)
       const stored = persistSavedReferences(historyResult.validReferences)
       setMessage(stored

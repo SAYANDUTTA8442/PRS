@@ -222,3 +222,14 @@ The test scaffold includes unit/API contract tests. Full migration execution and
 - Generate its layout with `PUT /api/v1/admin/coaches/{coach_id}/berths`, e.g. `{"berth_types":["LB","MB","UB","SL","SU"]}`. Berth numbers are assigned sequentially starting at 1.
 - Supported berth types: `LB`, `MB`, `UB`, `SL`, `SU`, `SIDE_L`, `SIDE_U`, and `SEAT`.
 - Coaches and layouts can be removed/replaced only while the run is `SCHEDULED` and before any booking exists for that run. This prototype deliberately blocks post-booking inventory changes instead of attempting a potentially unsafe reallocation.
+
+
+## v0.9.3 — Security, audit and operational hardening
+
+- Redis-backed per-IP rate limits protect administrator login, booking creation, PNR/history retrieval and passenger cancellation. Protected requests fail closed with HTTP 503 when Redis is unavailable.
+- Migration `0007_security_audit_monitoring` replaces legacy 40-bit booking references with fresh 128-bit credentials. The previous reference is retained only as a keyed, one-time recovery verifier; the first successful use returns the replacement and consumes the old verifier.
+- Passenger business events (`BOOKING_CONFIRMED`, `PASSENGER_CANCELLED`, `BOOKING_CANCELLED`) are stored transactionally in `booking_events`. The ADMIN-only `GET /api/v1/admin/booking-events` endpoint exposes operational history without passenger names or access credentials.
+- Playwright Chromium tests exercise passenger search, availability, booking, ticket retrieval, passenger history and cancellation in a real browser. These browser tests stub the API; PostgreSQL integration tests continue to validate database transactions and inventory invariants.
+- JSON logs are bounded by Docker's `json-file` rotation (10 MB × 5 files per service). Optional Prometheus monitoring is available through the Compose `monitoring` profile; metrics use a dedicated bearer token and 15-day TSDB retention.
+
+Before applying migration 0007, configure a stable random `BOOKING_REFERENCE_PEPPER` of at least 32 characters. It may fall back to `JWT_SECRET_KEY` if that key is set and sufficiently long, but a dedicated pepper is recommended. Do not rotate it until every legacy reference has been upgraded. See [Security, audit and monitoring](docs/SECURITY_OBSERVABILITY.md).
