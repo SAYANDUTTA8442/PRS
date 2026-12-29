@@ -7,16 +7,27 @@ class TrainSearchResult(BaseModel):
     train_number: str
     train_name: str
     journey_date: date
+    departure_time: datetime | None = None
+    arrival_time: datetime | None = None
+    run_status: str = "SCHEDULED"
     model_config = ConfigDict(from_attributes=True)
+
+
+class CoachAvailabilityResult(BaseModel):
+    coach_number: str
+    class_code: str
+    total_berths: int
+    available_berths: int
 
 
 class AvailabilityResult(BaseModel):
     run_id: int
-    class_code: str
+    class_code: str | None = None
     source_sequence: int
     destination_sequence: int
     total_berths: int
     available_berths: int
+    coaches: list[CoachAvailabilityResult]
 
 
 class PassengerInput(BaseModel):

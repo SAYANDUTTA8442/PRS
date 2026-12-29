@@ -13,6 +13,14 @@ Academic prototype for a railway passenger reservation system.
 
 **Independent academic project:** This repository is not affiliated with, connected to, or authorized by Indian Railways, CRIS or IRCTC. Railway policies, quotas, fares, charting rules and operational integrations are simplified and must be validated before any real-world use.
 
+## Implemented in v0.7
+
+- Passenger train search by active source station, destination station and journey date, restricted to scheduled runs with correct route direction
+- Search results include scheduled departure and arrival timestamps
+- Segment-aware, coach-wise berth availability for every coach and travel class
+- Availability counts exclude berths occupied by overlapping journey segments; adjacent segments may reuse the same berth
+- Passenger UI displays per-coach inventory and lets the passenger select a class before the existing prototype booking flow
+
 ## Implemented in v0.6
 
 - Controlled train-run lifecycle: SCHEDULED → BOARDING → DEPARTED → ARRIVED, with cancellation before departure
@@ -124,7 +132,7 @@ GET /api/v1/trains/search?from_code=HWH&to_code=NDLS&journey_date=2027-01-15
 Availability:
 
 ```http
-GET /api/v1/runs/1/availability?from_code=HWH&to_code=NDLS&class_code=SL
+GET /api/v1/runs/1/availability?from_code=HWH&to_code=NDLS
 ```
 
 Book (send a fresh UUID in `Idempotency-Key`, and reuse that key only for retries of the same payload):
@@ -158,7 +166,7 @@ DELETE /api/v1/bookings/{PNR}/passengers/{passenger_id}
 
 PostgreSQL is the source of truth for berth ownership. A journey from route sequence `a` to `b` occupies the half-open range `[a,b)`. Adjacent ranges `[1,4)` and `[4,7)` do not overlap. A GiST exclusion constraint on `(run_berth_id, segment)` rejects overlapping occupancy. The application locks candidate berth rows and re-checks occupancy inside its transaction; the database constraint is the final integrity guard.
 
-Availability results are advisory. A berth can be taken after an availability response and before booking. The booking transaction revalidates inventory.
+Availability results are advisory. A berth can be taken after an availability response and before booking. The booking transaction revalidates inventory. The availability endpoint returns a coach-wise breakdown across all classes by default; pass `class_code=SL` to filter to one class. Each coach reports total and currently available berths for the requested journey segment.
 
 ## Test and performance caveats
 

@@ -1,8 +1,9 @@
 import { useState } from 'react'
 
 const API = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'
-type Train = { run_id: number; train_number: string; train_name: string; journey_date: string }
-type Availability = { total_berths: number; available_berths: number; class_code: string }
+type Train = { run_id: number; train_number: string; train_name: string; journey_date: string; departure_time: string | null; arrival_time: string | null; run_status: string }
+type CoachAvailability = { coach_number: string; class_code: string; total_berths: number; available_berths: number }
+type Availability = { run_id: number; total_berths: number; available_berths: number; class_code: string | null; coaches: CoachAvailability[] }
 type AdminOverview = { stations: number; active_stations: number; trains: number; active_trains: number; scheduled_runs: number; bookings: number }
 type AdminUser = { username: string; role: string }
 type AdminStation = { station_id: number; station_code: string; station_name: string; is_active: boolean }
@@ -21,6 +22,7 @@ export default function App() {
   const [trains, setTrains] = useState<Train[]>([])
   const [selectedRun, setSelectedRun] = useState<number | null>(null)
   const [availability, setAvailability] = useState<Availability | null>(null)
+  const [selectedClass, setSelectedClass] = useState('SL')
   const [passengerName, setPassengerName] = useState('Demo Passenger')
   const [passengerAge, setPassengerAge] = useState('24')
   const [booking, setBooking] = useState<Booking | null>(null)
@@ -245,9 +247,11 @@ export default function App() {
   async function checkAvailability(runId: number) {
     setBusy(true); setSelectedRun(runId); setBooking(null); setAvailability(null); setMessage('Checking live inventory…')
     try {
-      const q = new URLSearchParams({ from_code: from, to_code: to, class_code: 'SL' })
+      const q = new URLSearchParams({ from_code: from, to_code: to })
       const data = await request<Availability>(`/api/v1/runs/${runId}/availability?${q}`)
-      setAvailability(data); setMessage(`${data.available_berths} of ${data.total_berths} berths available for this segment.`)
+      setAvailability(data)
+      if (!data.coaches.some(coach => coach.class_code === selectedClass) && data.coaches[0]) setSelectedClass(data.coaches[0].class_code)
+      setMessage(`${data.available_berths} of ${data.total_berths} berths available across ${data.coaches.length} coach(es).`)
     } catch (e) { setMessage(e instanceof Error ? e.message : 'Availability check failed.') }
     finally { setBusy(false) }
   }
@@ -259,7 +263,7 @@ export default function App() {
       const key = crypto.randomUUID()
       const result = await request<Booking>(`/api/v1/runs/${selectedRun}/bookings`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
-        body: JSON.stringify({ source_code: from, destination_code: to, class_code: 'SL', passengers: [{ name: passengerName, age: passengerAge ? Number(passengerAge) : null }] }),
+        body: JSON.stringify({ source_code: from, destination_code: to, class_code: selectedClass, passengers: [{ name: passengerName, age: passengerAge ? Number(passengerAge) : null }] }),
       })
       setBooking(result); setMessage('Prototype reservation confirmed. No payment was collected.')
       await checkAvailabilityAfterBooking(selectedRun)
@@ -269,7 +273,7 @@ export default function App() {
 
   async function checkAvailabilityAfterBooking(runId: number) {
     try {
-      const q = new URLSearchParams({ from_code: from, to_code: to, class_code: 'SL' })
+      const q = new URLSearchParams({ from_code: from, to_code: to })
       setAvailability(await request<Availability>(`/api/v1/runs/${runId}/availability?${q}`))
     } catch { /* Booking result remains visible if refresh fails. */ }
   }
@@ -300,18 +304,21 @@ export default function App() {
       <nav><button className={mode === 'passenger' ? 'active' : ''} onClick={() => setMode('passenger')}>Passenger</button><button className={mode === 'admin' ? 'active' : ''} onClick={() => setMode('admin')}>Admin</button></nav>
     </header>
     <main>
-      <section className="hero"><p className="eyebrow">ACADEMIC PROTOTYPE · v0.6</p><h1>{mode === 'passenger' ? 'Plan your next journey.' : 'Train operations control.'}</h1><p>{mode === 'passenger' ? 'Search trains, check segment availability and make a prototype reservation.' : 'Manage route templates, run lifecycle, coach composition and berth inventory.'}</p></section>
+      <section className="hero"><p className="eyebrow">ACADEMIC PROTOTYPE · v0.7</p><h1>{mode === 'passenger' ? 'Plan your next journey.' : 'Train operations control.'}</h1><p>{mode === 'passenger' ? 'Search trains, check segment availability and make a prototype reservation.' : 'Manage route templates, run lifecycle, coach composition and berth inventory.'}</p></section>
       {mode === 'passenger' ? <>
         <section className="panel"><h2>Find trains</h2><div className="fields">
           <label>From station code<input value={from} onChange={e => setFrom(e.target.value.toUpperCase())} maxLength={10}/></label>
           <label>To station code<input value={to} onChange={e => setTo(e.target.value.toUpperCase())} maxLength={10}/></label>
           <label>Journey date<input type="date" value={date} onChange={e => setDate(e.target.value)}/></label>
-          <button className="primary" onClick={search} disabled={busy}>{busy ? 'Working…' : 'Search trains'}</button>
+          <button className="primary" onClick={search} disabled={busy || !from.trim() || !to.trim() || !date || from.trim() === to.trim()}>{busy ? 'Working…' : 'Search trains'}</button>
         </div><p className="message">{message}</p>
-          {trains.map(t => <article className="train" key={t.run_id}><div><strong>{t.train_number} · {t.train_name}</strong><small>Run ID {t.run_id} · {t.journey_date}</small></div><button className="secondary" onClick={() => checkAvailability(t.run_id)} disabled={busy}>Check SL availability</button></article>)}
+          {trains.map(t => <article className="train search-result" key={t.run_id}><div><strong>{t.train_number} · {t.train_name}</strong><small>Run #{t.run_id} · {t.journey_date} · {t.departure_time ? new Date(t.departure_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Departure TBD'} → {t.arrival_time ? new Date(t.arrival_time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Arrival TBD'}</small></div><button className="secondary" onClick={() => checkAvailability(t.run_id)} disabled={busy}>View coach availability</button></article>)}
         </section>
-        {selectedRun !== null && <section className="panel subpanel"><h2>Reservation details</h2>{availability && <p className="availability"><strong>{availability.available_berths}</strong> / {availability.total_berths} berths currently available</p>}
-          <div className="fields booking-fields"><label>Passenger name<input value={passengerName} onChange={e => setPassengerName(e.target.value)} maxLength={100}/></label><label>Age<input type="number" min="0" max="120" value={passengerAge} onChange={e => setPassengerAge(e.target.value)}/></label><button className="primary" onClick={book} disabled={busy || !availability || availability.available_berths < 1 || !passengerName.trim()}>Book berth</button></div>
+        {selectedRun !== null && <section className="panel subpanel"><h2>Coach-wise berth availability</h2>{availability && <>
+          <p className="availability"><strong>{availability.available_berths}</strong> / {availability.total_berths} berths available across all classes</p>
+          <div className="availability-grid">{availability.coaches.map(coach => <article className="availability-coach" key={coach.coach_number}><div><strong>{coach.coach_number}</strong><span className="pill">{coach.class_code}</span></div><p><b>{coach.available_berths}</b> / {coach.total_berths} berths available</p><div className="availability-track"><span style={{ width: coach.total_berths ? `${(coach.available_berths / coach.total_berths) * 100}%` : '0%' }} /></div></article>)}</div>
+        </>}
+          <div className="fields booking-fields"><label>Travel class<select value={selectedClass} onChange={e => setSelectedClass(e.target.value)}>{Array.from(new Set((availability?.coaches || []).map(coach => coach.class_code))).sort().map(code => <option key={code} value={code}>{code}</option>)}</select></label><label>Passenger name<input value={passengerName} onChange={e => setPassengerName(e.target.value)} maxLength={100}/></label><label>Age<input type="number" min="0" max="120" value={passengerAge} onChange={e => setPassengerAge(e.target.value)}/></label><button className="primary" onClick={book} disabled={busy || !availability || availability.coaches.filter(coach => coach.class_code === selectedClass).reduce((sum, coach) => sum + coach.available_berths, 0) < 1 || !passengerName.trim()}>Book berth</button></div>
           <p className="note">Academic simulation only: booking is immediately confirmed, fare is ₹0 and no payment is taken.</p>
         </section>}
         <section className="panel subpanel"><h2>Retrieve PNR</h2><div className="lookup"><input placeholder="Enter PNR" value={lookupPnr} onChange={e => setLookupPnr(e.target.value)}/><button className="secondary" onClick={lookup} disabled={busy || !lookupPnr.trim()}>Find booking</button></div></section>

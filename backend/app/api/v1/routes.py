@@ -28,15 +28,24 @@ def search_trains(
     journey_date: date = Query(...),
     db: Session = Depends(get_db),
 ):
-    source = db.execute(select(Station).where(Station.station_code == from_code.strip().upper())).scalar_one_or_none()
-    destination = db.execute(select(Station).where(Station.station_code == to_code.strip().upper())).scalar_one_or_none()
+    source_code = from_code.strip().upper()
+    destination_code = to_code.strip().upper()
+    if source_code == destination_code:
+        raise HTTPException(status_code=400, detail={"code": "SAME_STATION", "message": "Source and destination must be different."})
+
+    source = db.execute(
+        select(Station).where(Station.station_code == source_code, Station.is_active.is_(True))
+    ).scalar_one_or_none()
+    destination = db.execute(
+        select(Station).where(Station.station_code == destination_code, Station.is_active.is_(True))
+    ).scalar_one_or_none()
     if not source or not destination:
-        raise HTTPException(status_code=404, detail={"code": "STATION_NOT_FOUND", "message": "Unknown station code."})
+        raise HTTPException(status_code=404, detail={"code": "STATION_NOT_FOUND", "message": "Unknown or inactive station code."})
 
     src_stop = aliased(RunStop)
     dst_stop = aliased(RunStop)
     rows = db.execute(
-        select(TrainRun, Train)
+        select(TrainRun, Train, src_stop, dst_stop)
         .join(Train, Train.train_id == TrainRun.train_id)
         .join(src_stop, and_(src_stop.run_id == TrainRun.run_id, src_stop.station_id == source.station_id))
         .join(dst_stop, and_(dst_stop.run_id == TrainRun.run_id, dst_stop.station_id == destination.station_id))
@@ -46,7 +55,7 @@ def search_trains(
             src_stop.stop_sequence < dst_stop.stop_sequence,
             Train.is_active.is_(True),
         )
-        .order_by(Train.train_number)
+        .order_by(src_stop.departure_time.asc().nulls_last(), Train.train_number)
     ).all()
     return [
         TrainSearchResult(
@@ -54,8 +63,11 @@ def search_trains(
             train_number=train.train_number,
             train_name=train.train_name,
             journey_date=run.journey_date,
+            departure_time=source_stop.departure_time,
+            arrival_time=destination_stop.arrival_time,
+            run_status=run.run_status,
         )
-        for run, train in rows
+        for run, train, source_stop, destination_stop in rows
     ]
 
 
@@ -64,29 +76,26 @@ def availability(
     run_id: int,
     from_code: str = Query(min_length=2, max_length=10),
     to_code: str = Query(min_length=2, max_length=10),
-    class_code: str = Query(default="SL", min_length=2, max_length=10),
+    class_code: str | None = Query(default=None, min_length=2, max_length=10),
     db: Session = Depends(get_db),
 ):
+    run = db.execute(select(TrainRun).where(TrainRun.run_id == run_id)).scalar_one_or_none()
+    if not run:
+        raise HTTPException(status_code=404, detail={"code": "RUN_NOT_FOUND"})
+    if run.run_status != "SCHEDULED":
+        raise HTTPException(status_code=409, detail={"code": "RUN_NOT_BOOKABLE", "message": "Availability is only shown for scheduled runs."})
+
     source = db.execute(
         select(RunStop).join(Station, Station.station_id == RunStop.station_id)
-        .where(RunStop.run_id == run_id, Station.station_code == from_code.strip().upper())
+        .where(RunStop.run_id == run_id, Station.station_code == from_code.strip().upper(), Station.is_active.is_(True))
     ).scalar_one_or_none()
     destination = db.execute(
         select(RunStop).join(Station, Station.station_id == RunStop.station_id)
-        .where(RunStop.run_id == run_id, Station.station_code == to_code.strip().upper())
+        .where(RunStop.run_id == run_id, Station.station_code == to_code.strip().upper(), Station.is_active.is_(True))
     ).scalar_one_or_none()
     if not source or not destination or source.stop_sequence >= destination.stop_sequence:
         raise HTTPException(status_code=400, detail={"code": "INVALID_JOURNEY_SEGMENT"})
 
-    berth_filter = and_(
-        RunCoach.run_id == run_id,
-        RunCoach.class_code == class_code.strip().upper(),
-    )
-    total = db.execute(
-        select(func.count(RunBerth.run_berth_id))
-        .join(RunCoach, RunCoach.run_coach_id == RunBerth.run_coach_id)
-        .where(berth_filter)
-    ).scalar_one()
     requested_segment = func.int4range(source.stop_sequence, destination.stop_sequence, "[)")
     conflict = (
         select(BerthOccupancy.occupancy_id)
@@ -96,18 +105,38 @@ def availability(
         )
         .exists()
     )
-    available = db.execute(
-        select(func.count(RunBerth.run_berth_id))
-        .join(RunCoach, RunCoach.run_coach_id == RunBerth.run_coach_id)
-        .where(berth_filter, ~conflict)
-    ).scalar_one()
+    coach_query = (
+        select(
+            RunCoach.coach_number,
+            RunCoach.class_code,
+            func.count(RunBerth.run_berth_id).label("total_berths"),
+            func.count(RunBerth.run_berth_id).filter(~conflict).label("available_berths"),
+        )
+        .outerjoin(RunBerth, RunBerth.run_coach_id == RunCoach.run_coach_id)
+        .where(RunCoach.run_id == run_id)
+        .group_by(RunCoach.run_coach_id, RunCoach.coach_number, RunCoach.class_code)
+        .order_by(RunCoach.class_code, RunCoach.coach_number)
+    )
+    if class_code:
+        coach_query = coach_query.where(RunCoach.class_code == class_code.strip().upper())
+    rows = db.execute(coach_query).all()
+    coaches = [
+        {
+            "coach_number": row.coach_number,
+            "class_code": row.class_code,
+            "total_berths": row.total_berths,
+            "available_berths": row.available_berths,
+        }
+        for row in rows
+    ]
     return AvailabilityResult(
         run_id=run_id,
-        class_code=class_code.strip().upper(),
+        class_code=class_code.strip().upper() if class_code else None,
         source_sequence=source.stop_sequence,
         destination_sequence=destination.stop_sequence,
-        total_berths=total,
-        available_berths=available,
+        total_berths=sum(row["total_berths"] for row in coaches),
+        available_berths=sum(row["available_berths"] for row in coaches),
+        coaches=coaches,
     )
 
 
