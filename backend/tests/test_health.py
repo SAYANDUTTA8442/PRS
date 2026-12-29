@@ -5,7 +5,21 @@ from app.main import app
 def test_health():
     response = TestClient(app).get("/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "service": "rail-prs-api", "version": "0.2.0"}
+    assert response.json() == {
+        "status": "ok",
+        "service": "rail-prs-api",
+        "version": "0.3.0",
+    }
+
+
+def test_readiness_checks_database():
+    response = TestClient(app).get("/health/ready")
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "ready",
+        "database": "ok",
+        "version": "0.3.0",
+    }
 
 
 def test_openapi_includes_reservation_endpoints():
@@ -14,3 +28,4 @@ def test_openapi_includes_reservation_endpoints():
     paths = response.json()["paths"]
     assert "/api/v1/runs/{run_id}/bookings" in paths
     assert "/api/v1/bookings/{pnr}" in paths
+    assert "/health/ready" in paths
