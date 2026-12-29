@@ -28,6 +28,7 @@ from app.models.entities import (
 )
 from app.schemas import BookingCreate
 from app.services.reservation_service import (
+    CancellationNotAllowed,
     IdempotencyConflict,
     ReservationConflict,
     cancel_passenger,
@@ -332,6 +333,185 @@ def test_cancellation_releases_berth_for_rebooking(postgres_scenario):
     finally:
         db.close()
 
+
+
+@pytest.mark.parametrize("run_status", ["BOARDING", "DEPARTED", "ARRIVED"])
+def test_passenger_cancellation_is_rejected_after_scheduled_state(postgres_scenario, run_status):
+    scenario = postgres_scenario
+    db = SessionLocal()
+    try:
+        booked = create_booking(
+            db,
+            scenario["run_id"],
+            payload(scenario["source_code"], scenario["destination_code"], "Lifecycle Guard Passenger"),
+            f"cancel-guard-{run_status.lower()}-{uuid4().hex}",
+        )
+        passenger_id = booked["passengers"][0]["passenger_id"]
+
+        run = db.get(TrainRun, scenario["run_id"])
+        run.run_status = run_status
+        db.commit()
+
+        with pytest.raises(CancellationNotAllowed):
+            cancel_passenger(
+                db,
+                booked["pnr"],
+                passenger_id,
+                booked["booking_reference"],
+            )
+    finally:
+        db.close()
+
+    verify = SessionLocal()
+    try:
+        booking = verify.execute(
+            select(Booking).where(Booking.pnr == booked["pnr"])
+        ).scalar_one()
+        passenger = verify.execute(
+            select(BookingPassenger).where(BookingPassenger.passenger_id == passenger_id)
+        ).scalar_one()
+        reservation = verify.execute(
+            select(Reservation).where(Reservation.passenger_id == passenger_id)
+        ).scalar_one()
+        occupancy_count = verify.execute(
+            select(func.count(BerthOccupancy.occupancy_id)).where(
+                BerthOccupancy.reservation_id == reservation.reservation_id
+            )
+        ).scalar_one()
+
+        assert booking.booking_status == "CONFIRMED"
+        assert passenger.passenger_status == "CONFIRMED"
+        assert reservation.reservation_status == "CONFIRMED"
+        assert occupancy_count == 1
+    finally:
+        verify.close()
+
+
+def test_repeated_cancellation_is_idempotent_after_run_starts(postgres_scenario):
+    scenario = postgres_scenario
+    db = SessionLocal()
+    try:
+        booked = create_booking(
+            db,
+            scenario["run_id"],
+            payload(scenario["source_code"], scenario["destination_code"], "Idempotent Cancellation Passenger"),
+            f"cancel-repeat-{uuid4().hex}",
+        )
+        passenger_id = booked["passengers"][0]["passenger_id"]
+
+        first = cancel_passenger(db, booked["pnr"], passenger_id, booked["booking_reference"])
+        assert first["reservation_status"] == "CANCELLED"
+        assert first["booking_status"] == "CANCELLED"
+
+        run = db.get(TrainRun, scenario["run_id"])
+        run.run_status = "BOARDING"
+        db.commit()
+
+        repeated = cancel_passenger(db, booked["pnr"], passenger_id, booked["booking_reference"])
+        assert repeated["reservation_status"] == "CANCELLED"
+        assert repeated["booking_status"] == "CANCELLED"
+    finally:
+        db.close()
+
+    verify = SessionLocal()
+    try:
+        occupancy_count = verify.execute(
+            select(func.count(BerthOccupancy.occupancy_id)).where(
+                BerthOccupancy.run_berth_id == scenario["berth_id"]
+            )
+        ).scalar_one()
+        assert occupancy_count == 0
+    finally:
+        verify.close()
+
+
+def test_cancellation_serializes_with_run_transition(postgres_scenario):
+    scenario = postgres_scenario
+    setup = SessionLocal()
+    try:
+        booked = create_booking(
+            setup,
+            scenario["run_id"],
+            payload(scenario["source_code"], scenario["destination_code"], "Concurrent Lifecycle Passenger"),
+            f"cancel-transition-race-{uuid4().hex}",
+        )
+    finally:
+        setup.close()
+
+    barrier = Barrier(2)
+
+    def cancel():
+        db = SessionLocal()
+        try:
+            barrier.wait(timeout=10)
+            cancel_passenger(
+                db,
+                booked["pnr"],
+                booked["passengers"][0]["passenger_id"],
+                booked["booking_reference"],
+            )
+            return "CANCELLED"
+        except CancellationNotAllowed:
+            return "REJECTED"
+        finally:
+            db.close()
+
+    def advance_run():
+        db = SessionLocal()
+        try:
+            barrier.wait(timeout=10)
+            with db.begin():
+                run = db.execute(
+                    select(TrainRun)
+                    .where(TrainRun.run_id == scenario["run_id"])
+                    .with_for_update()
+                ).scalar_one()
+                run.run_status = "BOARDING"
+        finally:
+            db.close()
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        cancellation = executor.submit(cancel)
+        transition = executor.submit(advance_run)
+        outcome = cancellation.result(timeout=20)
+        transition.result(timeout=20)
+
+    verify = SessionLocal()
+    try:
+        run = verify.get(TrainRun, scenario["run_id"])
+        booking = verify.execute(
+            select(Booking).where(Booking.pnr == booked["pnr"])
+        ).scalar_one()
+        passenger = verify.execute(
+            select(BookingPassenger).where(
+                BookingPassenger.passenger_id == booked["passengers"][0]["passenger_id"]
+            )
+        ).scalar_one()
+        reservation = verify.execute(
+            select(Reservation).where(
+                Reservation.passenger_id == booked["passengers"][0]["passenger_id"]
+            )
+        ).scalar_one()
+        occupancy_count = verify.execute(
+            select(func.count(BerthOccupancy.occupancy_id)).where(
+                BerthOccupancy.reservation_id == reservation.reservation_id
+            )
+        ).scalar_one()
+
+        assert run.run_status == "BOARDING"
+        if outcome == "CANCELLED":
+            assert booking.booking_status == "CANCELLED"
+            assert passenger.passenger_status == "CANCELLED"
+            assert reservation.reservation_status == "CANCELLED"
+            assert occupancy_count == 0
+        else:
+            assert outcome == "REJECTED"
+            assert booking.booking_status == "CONFIRMED"
+            assert passenger.passenger_status == "CONFIRMED"
+            assert reservation.reservation_status == "CONFIRMED"
+            assert occupancy_count == 1
+    finally:
+        verify.close()
 
 def test_postgres_exclusion_constraint_rejects_overlapping_occupancy(postgres_scenario):
     scenario = postgres_scenario
