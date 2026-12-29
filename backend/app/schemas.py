@@ -93,6 +93,8 @@ class BookingTicketDetails(BaseModel):
     source_name: str
     destination_code: str
     destination_name: str
+    source_departure_time: datetime | None = None
+    destination_arrival_time: datetime | None = None
     class_code: str
     total_fare: str
     booked_at: datetime | None = None
