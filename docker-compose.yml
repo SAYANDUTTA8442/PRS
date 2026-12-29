@@ -48,7 +48,6 @@ services:
       RATE_LIMIT_PNR_PER_MINUTE: ${RATE_LIMIT_PNR_PER_MINUTE:-30}
       RATE_LIMIT_CANCELLATION_PER_MINUTE: ${RATE_LIMIT_CANCELLATION_PER_MINUTE:-10}
       BOOKING_REFERENCE_PEPPER: ${BOOKING_REFERENCE_PEPPER:-${JWT_SECRET_KEY:-}}
-      METRICS_TOKEN: ${METRICS_TOKEN:-}
     ports:
       - "8000:8000"
     depends_on:
@@ -90,7 +89,6 @@ services:
     profiles: ["monitoring"]
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
-      - "--config.expand-env"
       - "--storage.tsdb.retention.time=15d"
     environment:
       METRICS_TOKEN: ${METRICS_TOKEN:-}
@@ -98,6 +96,7 @@ services:
       - "127.0.0.1:9090:9090"
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/metrics-token:/etc/prometheus/metrics-token:ro
       - prometheus_data:/prometheus
     depends_on:
       api:
