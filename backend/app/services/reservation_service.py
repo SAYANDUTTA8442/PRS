@@ -4,7 +4,7 @@ import secrets
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import Range
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -24,7 +24,9 @@ from app.models.entities import (
 )
 from app.schemas import BookingCreate
 from app.observability import request_id_context
-from app.security import legacy_booking_reference_digest
+from app.security import (
+    booking_reference_digest, derive_booking_reference, legacy_booking_reference_digest,
+)
 
 
 INDIA_TZ = ZoneInfo('Asia/Kolkata')
@@ -62,55 +64,60 @@ def _new_pnr() -> str:
     return str(secrets.randbelow(9_000_000_000) + 1_000_000_000)
 
 
-def _new_booking_reference() -> str:
-    return "RPRS-" + secrets.token_hex(16).upper()
+class ReferenceUnavailable(Exception):
+    """The booking exists, but its reference can no longer be re-issued."""
+
+    def __init__(self, pnr: str):
+        super().__init__(f"This request already created PNR {pnr}. Use the booking reference you saved.")
+        self.pnr = pnr
 
 
-def authorize_booking_reference(booking: Booking, supplied_reference: str) -> bool:
-    """Authorize a current reference or consume its one-time legacy upgrade verifier.
+def authorize_booking_reference(booking: Booking, supplied_reference: str) -> str | None:
+    """Check a credential; return the reference the passenger should use, or None.
 
-    Callers changing a legacy reference must persist the mutated booking in the
-    same transaction as their operation. Cancellation calls this while holding
-    the booking row lock.
+    Presenting a legacy reference switches the booking to a derived replacement, so
+    a retry returns the same value. Using the current reference retires the legacy
+    one. Callers must commit the mutated booking.
     """
-    if secrets.compare_digest(booking.booking_reference, supplied_reference):
-        return True
-    if not booking.legacy_booking_reference_hash:
-        return False
-    candidate = legacy_booking_reference_digest(supplied_reference)
-    if not secrets.compare_digest(booking.legacy_booking_reference_hash, candidate):
-        return False
-    # Keep the keyed verifier so a lost replacement response can be retried.
-    return True
+    if secrets.compare_digest(booking.booking_reference_hash,
+                              booking_reference_digest(supplied_reference)):
+        booking.legacy_booking_reference_hash = None
+        return supplied_reference
+    if not booking.legacy_booking_reference_hash or not secrets.compare_digest(
+            booking.legacy_booking_reference_hash,
+            legacy_booking_reference_digest(supplied_reference)):
+        return None
+    replacement = derive_booking_reference(booking.idempotency_key, booking.request_hash)
+    booking.booking_reference_hash = booking_reference_digest(replacement)
+    return replacement
 
 
-def authenticate_booking_reference(db: Session, booking: Booking, supplied_reference: str) -> bool:
-    """Verify a passenger credential, atomically upgrading a legacy reference."""
-    if secrets.compare_digest(booking.booking_reference, supplied_reference):
-        return True
-    if not booking.legacy_booking_reference_hash:
-        return False
-    candidate = legacy_booking_reference_digest(supplied_reference)
-    if not secrets.compare_digest(booking.legacy_booking_reference_hash, candidate):
-        return False
-    # Retain the keyed verifier. If the response containing the replacement
-    # credential is lost, a retry of the legacy reference returns the same value.
-    return True
+def authenticate_booking_reference(db: Session, booking: Booking, supplied_reference: str) -> str | None:
+    """Verify a passenger credential and persist any legacy upgrade."""
+    reference = authorize_booking_reference(booking, supplied_reference)
+    if reference is not None and db.is_modified(booking):
+        db.commit()
+    return reference
 
 
-def bookings_for_reference(db: Session, supplied_reference: str) -> list[Booking]:
-    current = db.execute(
-        select(Booking).where(Booking.booking_reference == supplied_reference)
-    ).scalars().all()
-    if current:
-        return current
-    candidate = legacy_booking_reference_digest(supplied_reference)
-    legacy = db.execute(
-        select(Booking).where(Booking.legacy_booking_reference_hash == candidate)
-    ).scalar_one_or_none()
-    if legacy is None or not authenticate_booking_reference(db, legacy, supplied_reference):
+def bookings_for_reference(db: Session, supplied_reference: str) -> list[tuple[Booking, str]]:
+    booking = db.execute(select(Booking).where(
+        Booking.booking_reference_hash == booking_reference_digest(supplied_reference)
+    )).scalar_one_or_none() or db.execute(select(Booking).where(
+        Booking.legacy_booking_reference_hash == legacy_booking_reference_digest(supplied_reference)
+    )).scalar_one_or_none()
+    if booking is None:
         return []
-    return [legacy]
+    reference = authenticate_booking_reference(db, booking, supplied_reference)
+    return [(booking, reference)] if reference else []
+
+
+def _replay_result(db: Session, booking: Booking) -> dict:
+    reference = derive_booking_reference(booking.idempotency_key, booking.request_hash)
+    if booking.booking_reference_hash != booking_reference_digest(reference):
+        # Issued before references were hashed, or since replaced.
+        raise ReferenceUnavailable(booking.pnr)
+    return booking_result(db, booking, reference)
 
 
 def _passenger_result(db: Session, passenger: BookingPassenger) -> dict:
@@ -139,7 +146,7 @@ def _passenger_result(db: Session, passenger: BookingPassenger) -> dict:
     }
 
 
-def booking_result(db: Session, booking: Booking) -> dict:
+def booking_result(db: Session, booking: Booking, reference: str) -> dict:
     passengers = db.execute(
         select(BookingPassenger)
         .where(BookingPassenger.booking_id == booking.booking_id)
@@ -168,8 +175,8 @@ def booking_result(db: Session, booking: Booking) -> dict:
     ).scalar_one_or_none()
     destination = db.execute(select(Station.station_code, Station.station_name).where(Station.station_id == booking.destination_station_id)).one()
     return {
-        "pnr": booking.pnr, "booking_reference": booking.booking_reference,
-        "status": booking.booking_status, "passenger_count": len(passengers),
+        "pnr": booking.pnr, "booking_reference": reference,
+        "status": booking.booking_status, "run_id": booking.run_id, "passenger_count": len(passengers),
         "ticket": {
             "train_number": ticket.train_number, "train_name": ticket.train_name,
             "journey_date": ticket.journey_date, "source_code": ticket.source_code,
@@ -184,7 +191,8 @@ def booking_result(db: Session, booking: Booking) -> dict:
     }
 
 
-def create_booking(db: Session, run_id: int, payload: BookingCreate, idempotency_key: str) -> dict:
+def create_booking(db: Session, run_id: int, payload: BookingCreate, idempotency_key: str,
+                   pnr_attempts: int = 5) -> dict:
     if not idempotency_key or len(idempotency_key) > 100:
         raise InvalidJourney("A valid Idempotency-Key header (1–100 characters) is required.")
 
@@ -199,13 +207,24 @@ def create_booking(db: Session, run_id: int, payload: BookingCreate, idempotency
                     raise IdempotencyConflict(
                         "Idempotency key was already used with a different request."
                     )
-                return booking_result(db, existing)
+                return _replay_result(db, existing)
 
             run = db.execute(
                 select(TrainRun).join(Train, Train.train_id == TrainRun.train_id)
                 .where(TrainRun.run_id == run_id, Train.is_active.is_(True))
                 .with_for_update(of=TrainRun)
             ).scalar_one_or_none()
+            # The original request may have committed while this retry waited for
+            # the run lock. Replay it rather than rejecting on newer run state.
+            existing = db.execute(
+                select(Booking).where(Booking.idempotency_key == idempotency_key)
+            ).scalar_one_or_none()
+            if existing:
+                if existing.request_hash != digest:
+                    raise IdempotencyConflict(
+                        "Idempotency key was already used with a different request."
+                    )
+                return _replay_result(db, existing)
             if not run or run.run_status != "SCHEDULED":
                 raise InvalidJourney("Train run does not exist or is not open for booking.")
 
@@ -215,6 +234,7 @@ def create_booking(db: Session, run_id: int, payload: BookingCreate, idempotency
                 .where(
                     RunStop.run_id == run_id,
                     Station.station_code == payload.source_code,
+                    Station.is_active.is_(True),
                 )
             ).scalar_one_or_none()
             destination = db.execute(
@@ -223,6 +243,7 @@ def create_booking(db: Session, run_id: int, payload: BookingCreate, idempotency
                 .where(
                     RunStop.run_id == run_id,
                     Station.station_code == payload.destination_code,
+                    Station.is_active.is_(True),
                 )
             ).scalar_one_or_none()
             if not source or not destination or source.stop_sequence >= destination.stop_sequence:
@@ -235,7 +256,8 @@ def create_booking(db: Session, run_id: int, payload: BookingCreate, idempotency
 
             booking = Booking(
                 pnr=_new_pnr(),
-                booking_reference=_new_booking_reference(),
+                booking_reference_hash=booking_reference_digest(
+                    derive_booking_reference(idempotency_key, digest)),
                 idempotency_key=idempotency_key,
                 request_hash=digest,
                 run_id=run_id,
@@ -316,7 +338,7 @@ def create_booking(db: Session, run_id: int, payload: BookingCreate, idempotency
                 details={"passenger_count": len(payload.passengers), "class_code": payload.class_code},
             ))
             db.flush()
-            return booking_result(db, booking)
+            return booking_result(db, booking, derive_booking_reference(idempotency_key, digest))
     except IntegrityError as exc:
         db.rollback()
         # Concurrent requests can race on the unique idempotency constraint.
@@ -328,7 +350,14 @@ def create_booking(db: Session, run_id: int, payload: BookingCreate, idempotency
                 raise IdempotencyConflict(
                     "Idempotency key was already used with a different request."
                 ) from exc
-            return booking_result(db, existing)
+            return _replay_result(db, existing)
+        constraint = getattr(getattr(exc.orig, "diag", None), "constraint_name", None) or ""
+        if "pnr" in constraint:
+            # A random PNR was already taken; this says nothing about inventory.
+            db.rollback()
+            if pnr_attempts <= 1:
+                raise
+            return create_booking(db, run_id, payload, idempotency_key, pnr_attempts - 1)
         raise ReservationConflict(
             "Inventory changed during allocation. Retry using the same idempotency key."
         ) from exc
@@ -360,8 +389,11 @@ def cancel_passenger(db: Session, pnr: str, passenger_id: int, booking_reference
         if booking is None or booking.run_id != run.run_id:
             raise InvalidJourney("PNR not found.")
 
-        if booking_reference is not None and not authorize_booking_reference(booking, booking_reference):
-            raise InvalidJourney("Booking reference does not authorize this cancellation.")
+        issued_reference = ""  # internal callers present no credential
+        if booking_reference is not None:
+            issued_reference = authorize_booking_reference(booking, booking_reference)
+            if issued_reference is None:
+                raise InvalidJourney("Booking reference does not authorize this cancellation.")
 
         passenger = db.execute(
             select(BookingPassenger)
@@ -391,7 +423,7 @@ def cancel_passenger(db: Session, pnr: str, passenger_id: int, booking_reference
                 "passenger_id": passenger_id,
                 "reservation_status": "CANCELLED",
                 "booking_status": booking.booking_status,
-                "booking_reference": booking.booking_reference,
+                "booking_reference": issued_reference,
             }
 
         if run.run_status != "SCHEDULED":
@@ -401,6 +433,16 @@ def cancel_passenger(db: Session, pnr: str, passenger_id: int, booking_reference
         if reservation.reservation_status != "CONFIRMED":
             raise CancellationNotAllowed(
                 "Only confirmed reservations can be cancelled in this prototype."
+            )
+        departure = db.execute(
+            select(RunStop.departure_time).where(
+                RunStop.run_id == booking.run_id,
+                RunStop.station_id == booking.source_station_id,
+            )
+        ).scalar_one_or_none()
+        if departure is not None and departure <= datetime.now(INDIA_TZ):
+            raise CancellationNotAllowed(
+                "The train has already departed from your boarding station."
             )
 
         # Occupancy and reservation state are changed in the same transaction.
@@ -453,5 +495,5 @@ def cancel_passenger(db: Session, pnr: str, passenger_id: int, booking_reference
             "passenger_id": passenger_id,
             "reservation_status": reservation.reservation_status,
             "booking_status": booking.booking_status,
-            "booking_reference": booking.booking_reference,
+            "booking_reference": issued_reference,
         }

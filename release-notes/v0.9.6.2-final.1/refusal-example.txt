@@ -1,0 +1,4 @@
+ImportError while loading conftest '<project>/backend/tests/conftest.py'.
+tests/conftest.py:18: in <module>
+    raise pytest.UsageError(refusal)
+E   pytest.UsageError: Refusing to run tests: TEST_DATABASE_URL must not have a query string or fragment. Set TEST_DATABASE_URL to a disposable PostgreSQL database whose name ends in _test, with no query string.

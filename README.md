@@ -114,11 +114,11 @@ cp .env.example .env
 docker compose up --build -d
 docker compose exec api alembic upgrade head
 docker compose exec api python -m app.seed
-# Set a strong password; the command does not create an account if one already exists.
+# Set a strong password; once an active ADMIN exists, running this again changes nothing.
 docker compose exec -e ADMIN_BOOTSTRAP_USERNAME=admin -e ADMIN_BOOTSTRAP_PASSWORD='replace-with-a-strong-password' api python -m app.bootstrap_admin
 ```
 
-Set a unique, cryptographically random `JWT_SECRET_KEY` in `.env` before starting the API. The demo seed creates a sample route and a dated run; that sample route is intentionally locked. Use **Add train** in the admin workspace to create a train whose route you can configure.
+Set a unique, cryptographically random `JWT_SECRET_KEY` in `.env` before starting the API. The demo seed creates a sample route and runs for the next 30 days (re-run it to top up); that sample route is intentionally locked. Use **Add train** in the admin workspace to create a train whose route you can configure.
 
 Open:
 - Passenger/Admin UI: http://localhost:5173
@@ -128,7 +128,12 @@ Open:
 Run tests:
 
 ```bash
-docker compose exec api pytest -q
+# Native PostgreSQL; never use the demo database
+createdb railprs_test
+export TEST_DATABASE_URL=postgresql+psycopg://USER:PASSWORD@localhost:5432/railprs_test
+cd backend
+DATABASE_URL=$TEST_DATABASE_URL alembic upgrade head
+pytest -q
 ```
 
 Run Locust (inside a Python environment with Locust installed):
@@ -138,6 +143,8 @@ locust -f load-tests/locustfile.py --host http://localhost:8000
 ```
 
 ## Administration API
+
+Setup without Docker (including Windows PowerShell), sign-in, security notes and troubleshooting: [docs/ADMIN_AUTH.md](docs/ADMIN_AUTH.md).
 
 The first administrator is created only through `python -m app.bootstrap_admin`; there is no public signup route. Set `JWT_SECRET_KEY` to a cryptographically random secret (minimum 32 characters) before starting the API. Login at `POST /api/v1/admin/login`; send the returned bearer token to protected routes. Access tokens expire after 30 minutes by default. `ADMIN` and `OPERATIONS` can edit routes and schedule runs; `VIEWER` has read-only access.
 
@@ -224,10 +231,90 @@ The test scaffold includes unit/API contract tests. Full migration execution and
 - Coaches and layouts can be removed/replaced only while the run is `SCHEDULED` and before any booking exists for that run. This prototype deliberately blocks post-booking inventory changes instead of attempting a potentially unsafe reallocation.
 
 
+## v0.9.6.2 — Cancellation lifecycle and regression coverage
+
+- A cancelled run clears the selected run and availability on the initial check, on refresh, after a rejected booking and after an administrator cancellation. Other 409 errors are not reported as cancellations.
+- Repeating a run cancellation returns `already_cancelled: true` with the original counts and timestamp. See [the API contract](docs/API_CONTRACT.md#run-status-patch-adminrunsrun_idstatus-roles-admin-and-operations).
+- Booking responses now actually include `run_id` (the response schema was dropping it).
+- No database migration. Deploy the API and frontend together. Keep `audit_logs`: it now holds the cancellation summary.
+
+### Running the tests
+
+Backend tests need a disposable **PostgreSQL 16** database whose name ends in `_test`, and Redis. Locking and concurrency cannot be checked on SQLite. The URL must use `postgresql://` or `postgresql+psycopg://` and have no query string (such as `?sslmode=require`); pytest refuses to start otherwise. In `backend/`:
+
+```bash
+export TEST_DATABASE_URL=postgresql+psycopg://USER:PASSWORD@localhost:5432/railprs_test
+export JWT_SECRET_KEY=<32+ characters> BOOKING_REFERENCE_PEPPER=<32+ characters> METRICS_TOKEN=<32+ characters>
+DATABASE_URL=$TEST_DATABASE_URL alembic upgrade head
+pytest -q
+pytest -q tests/test_cancellation_lifecycle.py   # cancellation, concurrency, rollback only
+```
+
+PowerShell: set each variable with `$env:NAME = "value"`, and set `$env:DATABASE_URL` to the test URL before `alembic upgrade head`.
+
+Browser tests, in `frontend/`:
+
+```bash
+npm ci && npx playwright install chromium
+npm run build
+npm run test:e2e                                        # stubbed API
+```
+
+### Full-stack browser tests
+
+These write and cancel real data. They refuse to start unless `TEST_DATABASE_URL` names a disposable PostgreSQL database ending in `_test`, with no query string, and they always start their own API on that database. Stop anything already on ports 8000 and 5173 first. Redis must be running.
+
+Setup, from the repository root, in a virtual environment with the backend requirements installed:
+
+```bash
+createdb -h localhost -U USER railprs_e2e_test
+export TEST_DATABASE_URL=postgresql+psycopg://USER:PASSWORD@localhost:5432/railprs_e2e_test
+export DATABASE_URL=$TEST_DATABASE_URL      # the setup commands below read DATABASE_URL
+export JWT_SECRET_KEY=<32+ characters> BOOKING_REFERENCE_PEPPER=<32+ characters>
+export E2E_ADMIN_USERNAME=e2e-admin E2E_ADMIN_PASSWORD=<12+ characters>
+cd backend
+alembic upgrade head && python -m app.seed
+ADMIN_BOOTSTRAP_USERNAME=$E2E_ADMIN_USERNAME ADMIN_BOOTSTRAP_PASSWORD=$E2E_ADMIN_PASSWORD python -m app.bootstrap_admin
+cd ../frontend
+npx playwright test -c playwright.fullstack.config.ts
+```
+
+PowerShell, same order:
+
+```powershell
+createdb -h localhost -U USER railprs_e2e_test
+$env:TEST_DATABASE_URL = "postgresql+psycopg://USER:PASSWORD@localhost:5432/railprs_e2e_test"
+$env:DATABASE_URL = $env:TEST_DATABASE_URL
+$env:JWT_SECRET_KEY = "<32+ characters>"; $env:BOOKING_REFERENCE_PEPPER = "<32+ characters>"
+$env:E2E_ADMIN_USERNAME = "e2e-admin"; $env:E2E_ADMIN_PASSWORD = "<12+ characters>"
+cd backend
+alembic upgrade head; python -m app.seed
+$env:ADMIN_BOOTSTRAP_USERNAME = $env:E2E_ADMIN_USERNAME; $env:ADMIN_BOOTSTRAP_PASSWORD = $env:E2E_ADMIN_PASSWORD
+python -m app.bootstrap_admin
+cd ../frontend
+npx playwright test -c playwright.fullstack.config.ts
+```
+
+Cleanup: the tests leave their data behind, so drop the database afterwards, then close the shell (or unset the variables, including `DATABASE_URL`):
+
+```bash
+dropdb -h localhost -U USER railprs_e2e_test
+```
+
+## v0.9.4 — Reliability and security patch
+
+**Existing database? Read [docs/UPGRADING.md](docs/UPGRADING.md) before migrating.**
+
+- Booking requires a random `Idempotency-Key` of 32–100 characters (a UUID works); weaker keys get 400 `WEAK_IDEMPOTENCY_KEY`.
+- Past departures, inactive trains and inactive stations cannot be booked; cancellation closes when the run leaves SCHEDULED (for example at BOARDING) or at departure from the boarding station, whichever comes first.
+- Unhandled errors return a JSON 500 that keeps CORS and request-ID headers.
+- Compose publishes ports on 127.0.0.1 only. Set `CORS_ORIGINS` for other frontend origins.
+- Run `alembic upgrade head` to apply migration 0008 (query indexes).
+
 ## v0.9.3 — Security, audit and operational hardening
 
 - Redis-backed per-IP rate limits protect administrator login, booking creation, PNR/history retrieval and passenger cancellation. Protected requests fail closed with HTTP 503 when Redis is unavailable.
-- Migration `0007_security_audit_monitoring` replaces legacy 40-bit booking references with fresh 128-bit credentials. The previous reference is retained only as a keyed, one-time recovery verifier; the first successful use returns the replacement and consumes the old verifier.
+- Migration `0007_security_audit_monitoring` replaces legacy 40-bit booking references with fresh 128-bit credentials. The previous reference is retained only as a keyed recovery verifier: it returns the replacement and is retired the first time the replacement is used.
 - Passenger business events (`BOOKING_CONFIRMED`, `PASSENGER_CANCELLED`, `BOOKING_CANCELLED`) are stored transactionally in `booking_events`. The ADMIN-only `GET /api/v1/admin/booking-events` endpoint exposes operational history without passenger names or access credentials.
 - Playwright Chromium tests exercise passenger search, availability, booking, ticket retrieval, passenger history and cancellation in a real browser. These browser tests stub the API; PostgreSQL integration tests continue to validate database transactions and inventory invariants.
 - JSON logs are bounded by Docker's `json-file` rotation (10 MB × 5 files per service). Optional Prometheus monitoring is available through the Compose `monitoring` profile; metrics use a dedicated bearer token and 15-day TSDB retention.

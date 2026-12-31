@@ -49,7 +49,7 @@ def test_past_departure_is_not_searchable_available_or_bookable():
         assert availability.json()["detail"]["code"] == "DEPARTURE_PASSED"
         rejected = client.post(
             f"/api/v1/runs/{run_id}/bookings",
-            headers={"Idempotency-Key": f"past-api-{token}"},
+            headers={"Idempotency-Key": str(uuid4())},
             json={
                 "source_code": source.station_code,
                 "destination_code": destination.station_code,

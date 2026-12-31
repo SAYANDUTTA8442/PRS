@@ -57,7 +57,8 @@ class PassengerInput(BaseModel):
     def validate_preference(cls, value: str | None) -> str | None:
         if value is None or not value.strip(): return None
         normalized = value.strip().upper()
-        if normalized not in {"ANY", "LB", "MB", "UB", "SL", "SU", "SIDE_L", "SIDE_U", "SEAT"}: raise ValueError("Unsupported berth preference")
+        normalized = {"SIDE_L": "SL", "SIDE_U": "SU"}.get(normalized, normalized)
+        if normalized not in {"ANY", "LB", "MB", "UB", "SL", "SU", "SEAT"}: raise ValueError("Unsupported berth preference")
         return normalized
 
 
@@ -104,9 +105,27 @@ class BookingResponse(BaseModel):
     pnr: str
     booking_reference: str
     status: str
+    run_id: int
     passenger_count: int
     ticket: BookingTicketDetails
     passengers: list[PassengerReservationResult]
+
+
+class RunStatusResult(BaseModel):
+    """Only `run_id` and `run_status` are sent for transitions other than cancellation.
+
+    For a cancellation the counts and timestamp describe the operation that actually
+    cancelled the run, including on a replay. They are null when that operation
+    predates summary recording.
+    """
+    run_id: int
+    run_status: str
+    cancelled_now: bool | None = None
+    already_cancelled: bool | None = None
+    bookings_cancelled: int | None = None
+    passengers_affected: int | None = None
+    occupancy_released: int | None = None
+    cancelled_at: datetime | None = None
 
 
 class CancellationResponse(BaseModel):
@@ -145,6 +164,10 @@ class StationCreate(BaseModel):
     state: str | None = Field(default=None, max_length=100)
 
 
+class StationUpdate(StationCreate):
+    is_active: bool
+
+
 class StationResult(BaseModel):
     station_id: int
     station_code: str
@@ -159,6 +182,10 @@ class TrainCreate(BaseModel):
     train_number: str = Field(min_length=1, max_length=10, pattern=r"^[A-Za-z0-9]+$")
     train_name: str = Field(min_length=2, max_length=150)
     train_type: str | None = Field(default=None, max_length=50)
+
+
+class TrainUpdate(TrainCreate):
+    is_active: bool
 
 
 class TrainResult(BaseModel):
@@ -210,9 +237,27 @@ class RunStatusUpdate(BaseModel):
     run_status: str = Field(pattern=r"^(BOARDING|DEPARTED|ARRIVED|CANCELLED)$")
 
 
+_SLEEPER = frozenset({"LB", "MB", "UB", "SL", "SU"})
+_SEATED = frozenset({"SEAT"})
+# Canonical registry: SL = side lower, SU = side upper.
+CLASS_BERTH_TYPES = {
+    "SL": _SLEEPER, "3A": _SLEEPER, "3E": _SLEEPER,
+    "2A": frozenset({"LB", "UB", "SL", "SU"}), "1A": frozenset({"LB", "UB"}),
+    "CC": _SEATED, "EC": _SEATED, "2S": _SEATED,
+}
+
+
 class RunCoachCreate(BaseModel):
     coach_number: str = Field(min_length=1, max_length=10, pattern=r"^[A-Za-z0-9-]+$")
     class_code: str = Field(min_length=2, max_length=10, pattern=r"^[A-Za-z0-9]+$")
+
+    @field_validator("class_code")
+    @classmethod
+    def known_class(cls, value: str) -> str:
+        code = value.strip().upper()
+        if code not in CLASS_BERTH_TYPES:
+            raise ValueError("Unsupported coach class: " + code)
+        return code
 
 
 class BerthLayoutReplace(BaseModel):
@@ -224,7 +269,7 @@ class BerthLayoutReplace(BaseModel):
         normalized = [value.strip().upper() for value in values]
         if any(not value for value in normalized):
             raise ValueError("Berth type cannot be blank")
-        allowed = {"LB", "MB", "UB", "SL", "SU", "SIDE_L", "SIDE_U", "SEAT"}
+        allowed = {"LB", "MB", "UB", "SL", "SU", "SEAT"}
         invalid = sorted(set(normalized) - allowed)
         if invalid:
             raise ValueError("Unsupported berth types: " + ", ".join(invalid))

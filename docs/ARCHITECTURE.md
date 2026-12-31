@@ -8,7 +8,7 @@ Use a modular monolith: one FastAPI deployable with clear modules and one Postgr
 
 PostgreSQL is the authority for reservation ownership. Each physical berth belongs to a dated train run. A journey from route sequence `a` to `b` occupies `[a,b)`. The initial migration adds a GiST exclusion constraint on `run_berth_id` and `segment`; intersecting ranges for the same berth cannot commit.
 
-The service holds a train-run row lock while allocating passengers, then selects one free matching berth with a single `NOT EXISTS` occupancy query and locks that berth row. The exclusion constraint remains the final overlap guard. The exclusion constraint is the final guard. All passengers in one booking are allocated within one transaction; failure for one passenger rolls back the entire booking.
+The service holds a train-run row lock while allocating passengers, then selects one free matching berth with a single `NOT EXISTS` occupancy query and locks that berth row. The exclusion constraint remains the final overlap guard. All passengers in one booking are allocated within one transaction; failure for one passenger rolls back the entire booking.
 
 ## Idempotency
 

@@ -88,7 +88,7 @@ def test_run_lifecycle_coaches_and_berth_inventory(monkeypatch):
 
         booking = client.post(
             f"/api/v1/runs/{run_one}/bookings",
-            headers={"Idempotency-Key": f"inventory-{suffix}"},
+            headers={"Idempotency-Key": str(uuid4())},
             json={
                 "source_code": f"I{suffix}1",
                 "destination_code": f"I{suffix}2",
@@ -102,7 +102,7 @@ def test_run_lifecycle_coaches_and_berth_inventory(monkeypatch):
 
         guarded_booking = client.post(
             f"/api/v1/runs/{run_one}/bookings",
-            headers={"Idempotency-Key": f"inventory-guard-{suffix}"},
+            headers={"Idempotency-Key": str(uuid4())},
             json={
                 "source_code": f"I{suffix}1",
                 "destination_code": f"I{suffix}2",

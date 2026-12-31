@@ -10,9 +10,11 @@ mkdir -p "$BACKUP_DIR"
 chmod 700 "$BACKUP_DIR"
 
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-OUTPUT="$BACKUP_DIR/rail-prs-$STAMP-$.dump"
 TEMP_DUMP="$(mktemp "$BACKUP_DIR/.rail-prs-$STAMP.XXXXXX.dump")"
 TEMP_CHECKSUM="$TEMP_DUMP.sha256"
+# Reuse mktemp's random suffix so backups taken in the same second never collide.
+UNIQUE="${TEMP_DUMP%.dump}"
+OUTPUT="$BACKUP_DIR/rail-prs-$STAMP-${UNIQUE##*.}.dump"
 trap 'rm -f "$TEMP_DUMP" "$TEMP_CHECKSUM"' EXIT
 
 echo "Creating PostgreSQL custom-format backup..."

@@ -32,7 +32,7 @@ from app.models.entities import (
     TrainRun,
 )
 from app.schemas import BookingCreate, RunStatusUpdate
-from app.security import legacy_booking_reference_digest
+from app.security import booking_reference_digest, legacy_booking_reference_digest
 from app.services.reservation_service import (
     CancellationNotAllowed,
     IdempotencyConflict,
@@ -592,13 +592,13 @@ def test_legacy_booking_reference_is_upgraded_once(postgres_scenario):
         )
         booking = db.execute(select(Booking).where(Booking.pnr == created["pnr"])).scalar_one()
         legacy_reference = "RPRS-" + uuid4().hex[:10].upper()
-        booking.booking_reference = "RPRS-" + uuid4().hex.upper()
+        booking.booking_reference_hash = booking_reference_digest("RPRS-" + uuid4().hex.upper())
         booking.legacy_booking_reference_hash = legacy_booking_reference_digest(legacy_reference)
         db.commit()
         db.refresh(booking)
 
-        assert authenticate_booking_reference(db, booking, legacy_reference) is True
-        upgraded = booking.booking_reference
+        upgraded = authenticate_booking_reference(db, booking, legacy_reference)
+        assert upgraded
         assert upgraded.startswith("RPRS-")
         assert len(upgraded) == 37
         assert upgraded != legacy_reference
@@ -606,9 +606,12 @@ def test_legacy_booking_reference_is_upgraded_once(postgres_scenario):
 
         # A lost response must not consume the legacy verifier; retries return
         # the same upgraded credential instead of locking out the passenger.
-        assert authenticate_booking_reference(db, booking, legacy_reference) is True
-        assert booking.booking_reference == upgraded
-        assert authenticate_booking_reference(db, booking, upgraded) is True
+        assert authenticate_booking_reference(db, booking, legacy_reference) == upgraded
+        # First use of the replacement retires the legacy credential for good.
+        assert authenticate_booking_reference(db, booking, upgraded) == upgraded
+        db.refresh(booking)
+        assert booking.legacy_booking_reference_hash is None
+        assert authenticate_booking_reference(db, booking, legacy_reference) is None
         events = db.execute(
             select(BookingEvent).where(BookingEvent.booking_id == booking.booking_id)
         ).scalars().all()
@@ -638,9 +641,9 @@ def test_booking_and_cancellation_events_commit_with_business_changes(postgres_s
         assert [event.event_type for event in booking_events] == ["BOOKING_CONFIRMED"]
         db.commit()  # End the read transaction before cancel_passenger opens its transaction.
 
-        cancelled = cancel_passenger(db, booking.pnr, passenger.passenger_id, booking.booking_reference)
+        cancelled = cancel_passenger(db, booking.pnr, passenger.passenger_id)
         assert cancelled["booking_status"] == "CANCELLED"
-        assert cancelled["booking_reference"] == booking.booking_reference
+        assert cancelled["booking_reference"] == ""
         event_types = db.execute(
             select(BookingEvent.event_type)
             .where(BookingEvent.booking_id == booking.booking_id)
@@ -678,6 +681,10 @@ def test_admin_cancelling_train_run_records_booking_event(postgres_scenario):
             admin,
         )
         assert result["run_status"] == "CANCELLED"
+        assert result["bookings_cancelled"] == 1
+        assert result["passengers_affected"] == booked["passenger_count"]
+        assert result["occupancy_released"] >= 1
+        assert booked["run_id"] == scenario["run_id"]
 
         booking = db.execute(select(Booking).where(Booking.pnr == booked["pnr"])).scalar_one()
         assert booking.booking_status == "CANCELLED"

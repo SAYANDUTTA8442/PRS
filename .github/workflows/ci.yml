@@ -17,13 +17,13 @@ jobs:
       postgres:
         image: postgres:16
         env:
-          POSTGRES_DB: railprs
+          POSTGRES_DB: railprs_test
           POSTGRES_USER: railprs
           POSTGRES_PASSWORD: railprs-ci-password
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U railprs -d railprs"
+          --health-cmd "pg_isready -U railprs -d railprs_test"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
@@ -37,7 +37,8 @@ jobs:
           --health-timeout 3s
           --health-retries 10
     env:
-      DATABASE_URL: postgresql+psycopg://railprs:railprs-ci-password@localhost:5432/railprs
+      DATABASE_URL: postgresql+psycopg://railprs:railprs-ci-password@localhost:5432/railprs_test
+      TEST_DATABASE_URL: postgresql+psycopg://railprs:railprs-ci-password@localhost:5432/railprs_test
       RATE_LIMIT_REDIS_URL: redis://localhost:6379/0
       BOOKING_REFERENCE_PEPPER: ci-only-booking-reference-pepper-32chars-minimum
       JWT_SECRET_KEY: ci-only-jwt-secret-key-at-least-thirty-two-bytes
@@ -56,7 +57,7 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements.txt
       - name: Install dependencies
-        run: python -m pip install -r requirements.txt
+        run: python -m pip install -r requirements.txt -c constraints.txt
       - name: Compile Python sources
         run: python -m compileall -q app tests migrations
       - name: Apply migrations to PostgreSQL
@@ -66,34 +67,16 @@ jobs:
       - name: Run unit, API and PostgreSQL integration tests
         run: pytest -q
 
-      - name: Verify PostgreSQL backup and restore
+      - name: Back up and restore with the repository scripts
+        working-directory: .
         env:
-          PGPASSWORD: railprs-ci-password
-          PGHOST: 127.0.0.1
-          PGPORT: 5432
-          PGUSER: railprs
+          POSTGRES_PORT: "55432"
         run: |
-          bash -n ../scripts/backup.sh
-          bash -n ../scripts/verify_backup.sh
-          docker run --rm --network host \
-            -e PGPASSWORD -e PGHOST -e PGPORT -e PGUSER \
-            -v "$RUNNER_TEMP:/backup" postgres:16 sh -ec '
-              backup=/backup/rail-prs-ci.dump
-              source_db=railprs
-              verify_db=railprs_restore_verify
-              pg_dump --format=custom --no-owner --no-acl --file="$backup" --dbname="$source_db"
-              pg_restore --list "$backup" > /dev/null
-              cleanup() { dropdb --if-exists "$verify_db"; }
-              trap cleanup EXIT
-              createdb "$verify_db"
-              pg_restore --clean --if-exists --exit-on-error --no-owner --no-acl --dbname="$verify_db" "$backup"
-              revision="$(psql -X -A -t -v ON_ERROR_STOP=1 --dbname="$verify_db" --command "SELECT version_num FROM alembic_version")"
-              table_count="$(psql -X -A -t -v ON_ERROR_STOP=1 --dbname="$verify_db" --command "$1")"
-              test -n "$revision"
-              test "$table_count" = "4"
-              echo "Backup/restore smoke test passed at Alembic revision $revision"
-            ' sh "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('bookings','reservations','berth_occupancy','alembic_version')"
-
+          docker compose up -d --wait db
+          (cd backend && DATABASE_URL=postgresql+psycopg://railprs:change-me-local@localhost:55432/railprs alembic upgrade head)
+          bash scripts/backup.sh
+          bash scripts/verify_backup.sh backups/*.dump
+          docker compose down -v
 
   frontend:
     name: Frontend production build
@@ -109,10 +92,48 @@ jobs:
         with:
           node-version: "22"
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: Build
         run: npm run build
       - name: Install Chromium for browser workflow tests
         run: npx playwright install --with-deps chromium
       - name: Run passenger workflow end-to-end tests
         run: npm run test:e2e
+
+  full-stack:
+    name: Full-stack browser test
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_USER: railprs, POSTGRES_PASSWORD: railprs, POSTGRES_DB: railprs_e2e_test }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U railprs" --health-interval 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+    env:
+      DATABASE_URL: postgresql+psycopg://railprs:railprs@localhost:5432/railprs_e2e_test
+      TEST_DATABASE_URL: postgresql+psycopg://railprs:railprs@localhost:5432/railprs_e2e_test
+      RATE_LIMIT_REDIS_URL: redis://localhost:6379/0
+      JWT_SECRET_KEY: ci-only-jwt-secret-key-at-least-thirty-two-bytes
+      BOOKING_REFERENCE_PEPPER: ci-only-booking-reference-pepper-32chars-minimum
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - run: pip install -r requirements.txt -c constraints.txt && alembic upgrade head && python -m app.seed
+        working-directory: backend
+      - name: Bootstrap a throwaway administrator
+        working-directory: backend
+        run: |
+          password="$(openssl rand -hex 16)"
+          echo "::add-mask::$password"
+          echo "E2E_ADMIN_USERNAME=ci-admin" >> "$GITHUB_ENV"
+          echo "E2E_ADMIN_PASSWORD=$password" >> "$GITHUB_ENV"
+          ADMIN_BOOTSTRAP_USERNAME=ci-admin ADMIN_BOOTSTRAP_PASSWORD="$password" python -m app.bootstrap_admin
+      - run: npm ci && npx playwright install --with-deps chromium && npx playwright test -c playwright.fullstack.config.ts
+        working-directory: frontend

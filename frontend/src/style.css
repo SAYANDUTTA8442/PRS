@@ -1,14 +1,218 @@
-:root{font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#202b35;background:#f5f6f4;font-synthesis:none}*{box-sizing:border-box}body{margin:0}.shell{min-height:100vh}.topbar{height:76px;background:#fff;border-bottom:1px solid #e4e8e5;display:flex;align-items:center;justify-content:space-between;padding:0 max(5vw,22px)}.brand{display:flex;align-items:center;gap:12px}.mark{height:40px;width:40px;border-radius:12px;background:#123d36;color:#fff;display:grid;place-items:center;font-weight:800;font-size:20px}.brand strong{display:block;letter-spacing:.08em}.brand small,.train small{display:block;color:#77827f;font-size:12px;margin-top:3px}nav{display:flex;gap:8px}button{font:inherit;border:0;border-radius:9px;padding:10px 15px;cursor:pointer;background:transparent;color:#53615d}button:disabled{opacity:.5;cursor:not-allowed}nav button.active{background:#e8f0ed;color:#174c41;font-weight:650}main{max-width:1050px;margin:0 auto;padding:55px 24px}.hero{margin-bottom:30px}.eyebrow{font-size:11px;letter-spacing:.16em;font-weight:750;color:#b36d43}.hero h1{font-size:clamp(34px,5vw,54px);letter-spacing:-.045em;margin:10px 0;color:#172b29}.hero p:last-child{color:#687572;max-width:620px;line-height:1.6}.panel{background:#fff;border:1px solid #e5e9e6;border-radius:18px;padding:26px;box-shadow:0 12px 35px #20342a0a}.panel h2{margin:0 0 22px;font-size:20px}.subpanel{margin-top:18px}.fields{display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:12px;align-items:end}.booking-fields{grid-template-columns:1fr 150px auto}label{display:grid;gap:8px;font-size:12px;color:#64716d;font-weight:650}input,select{width:100%;padding:12px;border:1px solid #dce3df;border-radius:9px;font:inherit;color:#263632;background:#fff}.primary{background:#174c41;color:white;font-weight:650;padding:13px 18px}.secondary{background:#edf3f0;color:#174c41;font-weight:650}.danger{background:#fff0ed;color:#a63d2a;font-weight:650}.message{color:#77827f;font-size:13px;margin:20px 0 0}.train{border-top:1px solid #edf0ee;padding:17px 0;display:flex;align-items:center;justify-content:space-between;gap:12px}.train small{margin-top:5px}.pill{background:#edf4ef;color:#276447;border-radius:30px;padding:6px 10px;font-size:11px;white-space:nowrap}.availability{font-size:14px;color:#687572}.availability strong{font-size:30px;color:#174c41}.note{font-size:12px;color:#8b9691;line-height:1.6}.lookup{display:flex;gap:10px}.lookup input{max-width:300px}.booking-head{display:flex;align-items:center;justify-content:space-between}.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:20px}.stats div{background:#f6f8f6;padding:18px;border-radius:12px}.stats strong,.stats small{display:block}.stats strong{font-size:26px;color:#174c41}.stats small{color:#77827f;margin-top:5px}footer{text-align:center;color:#929c98;font-size:11px;margin-top:55px}.admin-login{display:grid;gap:14px;max-width:420px}.admin-login .primary{justify-self:start;min-width:140px}.stats{grid-template-columns:repeat(auto-fit,minmax(145px,1fr))}.stats div{border:1px solid #e8eeea}.ops-section{border-top:1px solid #edf0ee;margin-top:28px;padding-top:24px}.section-heading{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:18px}.section-heading h3{font-size:17px;margin:0;color:#20332e}.section-heading p{font-size:12px;color:#82908a;margin:6px 0 0}.route-editor{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:14px}.route-row{border:1px solid #e5ebe7;border-radius:12px;padding:14px;display:grid;gap:12px;min-width:0}.route-row-title{display:flex;justify-content:space-between;align-items:center;color:#31564b}.route-row-title strong{font-size:13px}.text-button{padding:4px 7px;color:#9a5140;font-size:11px}.route-time-grid{display:grid;grid-template-columns:1fr 1fr 100px;gap:9px}.route-time-grid input{padding:10px}.route-row select{padding:10px}.button-row{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}.schedule-form{display:grid;grid-template-columns:1fr 1fr auto;gap:12px;align-items:end}.run-list{margin-top:24px}.run-list h4{font-size:13px;color:#53635d;margin:0 0 10px}.run-card{border-top:1px solid #edf0ee;padding:14px 0;display:grid;grid-template-columns:1fr auto;gap:4px 12px;align-items:center}.run-card strong,.run-card small{display:block}.run-card small{font-size:11px;color:#82908a;margin-top:5px}.run-card p{grid-column:1/-1;margin:3px 0 0;font-size:12px;color:#53635d;overflow-wrap:anywhere}@media(max-width:760px){.fields,.booking-fields{grid-template-columns:1fr 1fr}.fields button,.booking-fields button{grid-column:span 2}.topbar{padding:0 16px}main{padding:35px 16px}.panel{padding:20px}.route-editor{grid-template-columns:1fr}.schedule-form{grid-template-columns:1fr 1fr}.schedule-form button{grid-column:1/-1}}@media(max-width:440px){.fields,.booking-fields,.schedule-form{grid-template-columns:1fr}.fields button,.booking-fields button,.schedule-form button{grid-column:auto}.route-time-grid{grid-template-columns:1fr 1fr}.route-time-grid label:last-child{grid-column:1/-1}.brand small{font-size:10px}nav button{padding:9px}.train{align-items:flex-start}.lookup{flex-direction:column}.lookup input{max-width:none}.button-row button{width:100%}}
+/* Warm editorial theme: ivory paper, serif headings, near-black actions, clay accent. */
+:root{
+  --paper:#faf9f5;--surface:#fffefb;--oat:#f0eee6;--oat-deep:#e8e4d9;--line:#e4e0d4;--line-strong:#8c887d;
+  --ink:#141413;--ink-soft:#3d3c38;--muted:#66645d;--clay:#d97757;--clay-deep:#a04a2b;
+  --ok:#3f5d2f;--ok-bg:#eaf0e0;--bad:#8f2424;--bad-bg:#fbe9e6;
+  --serif:"Source Serif 4","Source Serif 4 Variable",Georgia,"Times New Roman",serif;
+  --sans:"Source Sans 3","Source Sans 3 Variable",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --side:256px;--radius:8px;--radius-lg:16px;
+  font-family:var(--sans);font-size:16px;line-height:1.5;color:var(--ink);background:var(--paper);color-scheme:light;font-synthesis:none;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);-webkit-font-smoothing:antialiased}
+::selection{background:#f3d5c8}
+h1,h2,h3,h4,dialog h3{font-family:var(--serif);font-weight:500;color:var(--ink)}
+.shell{min-height:100vh}
 
-.create-train-form{display:grid;grid-template-columns:1fr 2fr 1fr auto;gap:10px;align-items:end;margin:15px 0 20px;padding:14px;background:#f7f9f7;border:1px solid #e8eeea;border-radius:12px}.create-train-form input{padding:10px}.create-train-form button{white-space:nowrap}@media(max-width:760px){.create-train-form{grid-template-columns:1fr 1fr}.create-train-form button{grid-column:1/-1}}@media(max-width:440px){.create-train-form{grid-template-columns:1fr}.create-train-form button{grid-column:auto}}
+/* Controls */
+button{font:inherit;font-size:15px;min-height:40px;border:1px solid transparent;border-radius:var(--radius);padding:8px 16px;cursor:pointer;background:transparent;color:var(--ink-soft);transition:background-color .15s,border-color .15s}
+button:disabled{opacity:.45;cursor:not-allowed}
+.primary{background:var(--ink);color:var(--paper);font-weight:600;padding:10px 20px}
+.primary:hover:not(:disabled){background:#383834}
+.secondary{background:transparent;color:var(--ink);border-color:var(--line-strong);font-weight:600}
+.secondary:hover:not(:disabled){background:var(--oat)}
+.danger{background:var(--bad-bg);color:var(--bad);border-color:#e9c4be;font-weight:600}
+.danger:hover:not(:disabled){background:#f6dcd7}
+.text-button{padding:4px 8px;color:var(--clay-deep);font-size:14px;text-decoration:underline;text-underline-offset:3px;text-decoration-thickness:1px}
+.text-button:hover:not(:disabled){background:var(--oat)}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--clay-deep);outline-offset:2px}
+label{display:grid;gap:6px;font-size:14px;color:var(--ink-soft);font-weight:600}
+input,select,textarea{width:100%;min-height:42px;padding:9px 12px;border:1px solid var(--line-strong);border-radius:var(--radius);font:inherit;color:var(--ink);background:var(--surface)}
+input::placeholder{color:var(--muted)}
+input[type=checkbox]{width:18px;height:18px;min-height:0;accent-color:var(--ink)}
+textarea{resize:vertical}
 
-.run-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}.run-actions button{font-size:11px;padding:8px 11px}.coach-create{grid-template-columns:1fr 1fr auto}.coach-card{border:1px solid #e5ebe7;border-radius:12px;padding:15px;margin-top:12px}.coach-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}.coach-heading strong,.coach-heading small{display:block}.coach-heading small{font-size:11px;color:#82908a;margin-top:5px}.berth-summary{font-size:11px;line-height:1.8;color:#53635d;overflow-wrap:anywhere}.layout-editor{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:end}.layout-editor textarea{resize:vertical;min-height:58px}.layout-editor button{white-space:nowrap}@media(max-width:760px){.coach-create{grid-template-columns:1fr 1fr}.coach-create button{grid-column:1/-1}.layout-editor{grid-template-columns:1fr}}@media(max-width:440px){.coach-create{grid-template-columns:1fr}.coach-create button{grid-column:auto}.coach-heading{align-items:flex-start;flex-direction:column}}
+/* Page */
+main{max-width:1050px;margin:0 auto;padding:48px 32px}
+.hero{margin-bottom:36px}
+.hero h1{font-size:clamp(34px,4.6vw,52px);line-height:1.1;letter-spacing:-.015em;margin:0 0 12px;text-wrap:balance}
+.hero p:last-child{margin:0;max-width:620px;font-size:18px;color:var(--muted)}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-lg);padding:28px}
+.panel h2{margin:0 0 20px;font-size:26px;line-height:1.25}
+.subpanel{margin-top:20px}
+.fields{display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:14px;align-items:end}
+.booking-fields{grid-template-columns:repeat(3,minmax(0,1fr))}
+.message{color:var(--muted);font-size:15px;margin:18px 0 0}
+.note{font-size:14px;color:var(--muted);line-height:1.6;max-width:75ch}
+.pill{justify-self:start;background:var(--ok-bg);color:var(--ok);border-radius:30px;padding:3px 10px;font-size:13px;font-weight:600;white-space:nowrap}
+footer{text-align:center;color:var(--muted);font-size:13px;margin-top:55px}
 
-.availability-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin:18px 0 22px}.availability-coach{border:1px solid #e5ebe7;border-radius:12px;padding:14px;background:#fbfcfb}.availability-coach>div{display:flex;align-items:center;justify-content:space-between;gap:10px}.availability-coach p{font-size:12px;color:#66736e;margin:14px 0 9px}.availability-coach p b{font-size:20px;color:#174c41}.availability-track{height:6px;border-radius:9px;background:#e8eeea;overflow:hidden}.availability-track span{display:block;height:100%;border-radius:9px;background:#39806b}.search-result{gap:18px}.search-result>div{min-width:0}.search-result small{line-height:1.6}@media(max-width:440px){.search-result{flex-direction:column;align-items:stretch}.search-result button{width:100%}}
+/* Search, availability, lookup */
+.train{border-top:1px solid var(--line);padding:18px 0;display:flex;align-items:center;justify-content:space-between;gap:12px}
+.train strong{font-family:var(--serif);font-size:19px;font-weight:600}
+.train small{display:block;color:var(--muted);font-size:14px;margin-top:4px}
+.search-result{gap:18px}.search-result>div{min-width:0}
+.availability{color:var(--muted)}
+.availability strong{font-family:var(--serif);font-weight:500;font-size:44px;line-height:1;color:var(--ink)}
+.availability-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin:18px 0 26px}
+.availability-coach{border:1px solid var(--line);border-radius:var(--radius);padding:16px;background:var(--paper)}
+.availability-coach>div{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.availability-coach p{font-size:14px;color:var(--muted);margin:12px 0 10px}
+.availability-coach p b{font-family:var(--serif);font-weight:600;font-size:24px;color:var(--ink)}
+.availability-track{height:6px;border-radius:9px;background:var(--oat-deep);overflow:hidden}
+.availability-track span{display:block;height:100%;border-radius:9px;background:var(--clay)}
+.passenger-row{grid-template-columns:repeat(auto-fit,minmax(140px,1fr));margin-top:16px;padding-top:16px;border-top:1px solid var(--line)}
+.lookup{display:flex;gap:10px}.lookup input{max-width:300px}
 
-.ticket-reference{display:flex;gap:12px;flex-wrap:wrap;margin:14px 0}.ticket-reference>div{background:#f6f8f6;border:1px solid #e8eeea;border-radius:10px;padding:12px 16px;min-width:155px}.ticket-reference small,.ticket-reference strong{display:block}.ticket-reference small{font-size:10px;color:#82908a;margin-bottom:5px}.ticket-reference strong{font-size:16px;letter-spacing:.04em;color:#174c41}.ticket-details{border:1px dashed #cddbd2;border-radius:12px;padding:16px;margin:14px 0}.ticket-details p{margin:8px 0;color:#40534b}.ticket-details small{color:#82908a}.ticket-passenger{align-items:center}.ticket-passenger small{line-height:1.6}@media(max-width:440px){.ticket-passenger{flex-direction:column;align-items:stretch}}
+/* Journeys and ticket */
+.saved-references{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px;font-size:14px;color:var(--muted);overflow-wrap:anywhere}
+.history-card{display:grid;grid-template-columns:1fr auto auto;gap:12px;align-items:center;border-top:1px solid var(--line);padding:14px 0}
+.history-card strong,.history-card small{display:block}
+.history-card small{font-size:14px;color:var(--muted);margin-top:4px}
+.booking-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.ticket-actions{display:flex;align-items:center;gap:10px}
+.ticket-reference{display:flex;gap:12px;flex-wrap:wrap;margin:14px 0}
+.ticket-reference>div{background:var(--oat);border-radius:var(--radius);padding:12px 16px;min-width:155px;overflow-wrap:anywhere}
+.ticket-reference small,.ticket-reference strong{display:block}
+.ticket-reference small{font-size:13px;color:var(--muted);margin-bottom:4px}
+.ticket-reference strong{font-size:17px;letter-spacing:.03em}
+.ticket-details{border:1px dashed var(--line-strong);border-radius:var(--radius);padding:18px;margin:14px 0}
+.ticket-details>strong{font-family:var(--serif);font-size:21px;font-weight:600}
+.ticket-details p{margin:8px 0;color:var(--ink-soft)}
+.ticket-details small{display:block;color:var(--muted);font-size:14px}
+.ticket-passenger{align-items:center}
 
-.saved-references{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px;font-size:11px;color:#77827f}.history-card{display:grid;grid-template-columns:1fr auto auto;gap:10px;align-items:center;border-top:1px solid #edf0ee;padding:13px 0}.history-card strong,.history-card small{display:block}.history-card small{font-size:11px;color:#82908a;margin-top:5px}.ticket-actions{display:flex;align-items:center;gap:8px}.ticket-actions button{font-size:11px}@media(max-width:600px){.history-card{grid-template-columns:1fr auto}.history-card button{grid-column:1/-1}.ticket-actions{flex-wrap:wrap;justify-content:flex-end}}@media print{@page{size:A4;margin:14mm}body,.shell{background:#fff!important}.topbar,.hero,nav,footer,.panel:not(.ticket-print-area),.ticket-actions button,.ticket-passenger button{display:none!important}main{padding:0!important;max-width:none!important}.ticket-print-area{display:block!important;border:0!important;box-shadow:none!important;padding:0!important;margin:0!important}.ticket-details,.ticket-reference>div{break-inside:avoid}.ticket-passenger{break-inside:avoid}.note{color:#555!important}}
+/* Recovery notice */
+.recovery-banner{border-color:#e7b7a2;background:#fbf0ea;display:flex;align-items:center;justify-content:space-between;gap:18px;margin-bottom:20px}
+.recovery-banner strong{color:var(--clay-deep);font-family:var(--serif);font-size:19px;font-weight:600}
+.recovery-banner p{max-width:720px;margin:6px 0 0;color:var(--ink-soft);font-size:15px}
+.recovery-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.recovery-actions button{white-space:nowrap}
 
+/* Administration */
+.admin-login{display:grid;gap:14px;max-width:420px}
+.admin-login .primary{justify-self:start;min-width:140px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px;margin-top:20px}
+.stats div{background:var(--oat);padding:18px;border-radius:var(--radius)}
+.stats strong,.stats small{display:block}
+.stats strong{font-family:var(--serif);font-weight:500;font-size:36px;line-height:1.1}
+.stats small{color:var(--muted);font-size:14px;margin-top:4px}
+.ops-section{border-top:1px solid var(--line);margin-top:32px;padding-top:28px}
+.section-heading{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:18px}
+.section-heading h3{font-size:23px;margin:0}
+.section-heading p{font-size:15px;color:var(--muted);margin:4px 0 0}
+.route-editor{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:14px}
+.route-row{border:1px solid var(--line);border-radius:var(--radius);padding:16px;display:grid;gap:12px;min-width:0;background:var(--paper)}
+.route-row-title{display:flex;justify-content:space-between;align-items:center}
+.route-time-grid{display:grid;grid-template-columns:1fr 1fr 100px;gap:9px}
+.button-row{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}
+.schedule-form{display:grid;grid-template-columns:1fr 1fr auto;gap:12px;align-items:end}
+.run-list{margin-top:28px}
+.run-list h4{font-size:19px;margin:0 0 10px}
+.run-card{border-top:1px solid var(--line);padding:16px 0;display:grid;grid-template-columns:1fr auto;gap:4px 12px;align-items:center}
+.run-card strong,.run-card small{display:block}
+.run-card small{font-size:14px;color:var(--muted);margin-top:4px}
+.run-card p{grid-column:1/-1;margin:4px 0 0;font-size:14px;color:var(--ink-soft);overflow-wrap:anywhere}
+.run-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.create-train-form{display:grid;grid-template-columns:1fr 2fr 1fr auto;gap:12px;align-items:end;margin:15px 0 20px;padding:16px;background:var(--oat);border-radius:var(--radius)}
+.create-train-form button{white-space:nowrap}
+.coach-create{grid-template-columns:1fr 1fr auto}
+.coach-card{border:1px solid var(--line);border-radius:var(--radius);padding:16px;margin-top:12px}
+.coach-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.coach-heading strong,.coach-heading small{display:block}
+.coach-heading small{font-size:14px;color:var(--muted);margin-top:4px}
+.berth-summary{font-size:14px;line-height:1.8;color:var(--ink-soft);overflow-wrap:anywhere}
+.layout-editor{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:end}
+.layout-editor button{white-space:nowrap}
 
-.recovery-banner{border-color:#e8c9a9;background:#fffaf4;display:flex;align-items:center;justify-content:space-between;gap:18px}.recovery-banner strong{color:#754a27}.recovery-banner p{max-width:720px;margin:7px 0 0;color:#6e6256;font-size:12px;line-height:1.6}.recovery-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}.recovery-actions button{white-space:nowrap}@media(max-width:760px){.recovery-banner{align-items:stretch;flex-direction:column}.recovery-actions{justify-content:flex-start}.recovery-actions button{flex:1}}@media(max-width:440px){.recovery-actions{flex-direction:column}.recovery-actions button{width:100%}}
+/* Stations and trains */
+.station-form,.train-form{display:grid;grid-template-columns:1fr 2fr;gap:12px;margin-bottom:18px}
+.station-form .check,.train-form .check{display:flex;align-items:center;gap:8px;grid-column:1/-1}
+.station-form>.station-buttons,.train-form>.train-buttons{grid-column:1/-1}
+.station-buttons,.train-buttons{display:flex;gap:8px;flex-wrap:wrap}
+.station-list,.train-list{max-height:420px;overflow-y:auto;margin-top:12px}
+.station-row,.train-row{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;border-top:1px solid var(--line);padding:12px 4px}
+.station-row small,.train-row small{display:block;color:var(--muted);margin-top:2px}
+
+/* Confirmation dialog */
+dialog{width:min(480px,calc(100vw - 32px));border:1px solid var(--line);border-radius:var(--radius-lg);padding:28px;background:var(--surface);color:var(--ink)}
+dialog h3{font-size:26px;margin:0 0 12px}
+dialog::backdrop{background:#14141380}
+
+/* App shell */
+.content{margin-left:var(--side);min-width:0}
+.sidebar{position:fixed;inset:0 auto 0 0;width:var(--side);background:var(--oat);border-right:1px solid var(--line);display:flex;flex-direction:column;gap:24px;padding:20px 16px;overflow-y:auto;z-index:30}
+.brand{display:flex;align-items:center;gap:12px}
+.mark{height:40px;width:40px;flex:none;border-radius:10px;background:var(--clay);color:var(--ink);display:grid;place-items:center;font-family:var(--serif);font-weight:600;font-size:23px}
+.brand strong{display:block;font-family:var(--serif);font-size:19px;font-weight:600}
+.brand small{display:block;color:var(--muted);font-size:13px;line-height:1.3}
+.sidebar nav{display:block}
+.mode-switch{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:var(--oat-deep);padding:4px;border-radius:12px}
+.sidebar .mode-switch button.active{background:var(--surface);color:var(--ink);font-weight:600;border-color:var(--line)}
+.track{list-style:none;margin:24px 0 0;padding:0}
+.track li{position:relative}
+.track li:not(:last-child)::after{content:"";position:absolute;left:15px;top:30px;bottom:-14px;width:1px;background:var(--line-strong)}
+.track a{display:flex;align-items:center;gap:14px;min-height:44px;padding:0 10px;border-radius:var(--radius);color:var(--ink-soft);text-decoration:none;font-size:15px}
+.track a::before{content:"";width:11px;height:11px;border-radius:50%;border:1px solid var(--line-strong);background:var(--oat);flex:none}
+.track a:hover{background:var(--oat-deep);color:var(--ink)}
+.track a.current{color:var(--ink);font-weight:600;background:var(--oat-deep)}
+.track a.current::before{border-color:var(--clay);background:var(--clay)}
+.sidebar-note{margin:auto 0 0;font-size:13px;color:var(--muted)}
+.topbar{position:sticky;top:0;z-index:20;height:60px;background:var(--paper);border-bottom:1px solid var(--line);display:flex;align-items:center;gap:12px;padding:0 32px}
+.topbar strong{font-weight:600}
+.who{margin-left:auto;font-size:14px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hamburger,.close-menu{display:none}
+[id]{scroll-margin-top:76px}
+
+/* Responsive */
+@media(max-width:900px){
+  .content{margin-left:0}
+  .sidebar{width:min(300px,84vw);transform:translateX(-100%);visibility:hidden;transition:transform .2s,visibility .2s}
+  .sidebar.open{transform:none;visibility:visible}
+  .backdrop{position:fixed;inset:0;background:#14141380;z-index:25}
+  .close-menu{display:block;margin-left:auto;padding:8px 12px}
+  .hamburger{display:grid;gap:4px;place-content:center;width:44px;height:44px;padding:0;flex:none}
+  .hamburger span{display:block;width:22px;height:2px;background:var(--ink);border-radius:2px}
+  .topbar{padding:0 12px}
+  main{padding:28px 16px}
+  input,select{font-size:16px}
+}
+@media(max-width:760px){
+  .fields,.booking-fields{grid-template-columns:1fr 1fr}
+  .fields button,.booking-fields button{grid-column:span 2}
+  .panel{padding:20px}
+  .route-editor,.layout-editor{grid-template-columns:1fr}
+  .schedule-form,.coach-create,.create-train-form{grid-template-columns:1fr 1fr}
+  .schedule-form button,.coach-create button,.create-train-form button{grid-column:1/-1}
+  .recovery-banner{align-items:stretch;flex-direction:column}
+  .recovery-actions{justify-content:flex-start}
+  .recovery-actions button{flex:1}
+}
+@media(max-width:600px){
+  .history-card{grid-template-columns:1fr auto}
+  .history-card button{grid-column:1/-1}
+  .ticket-actions{flex-wrap:wrap}
+}
+@media(max-width:440px){
+  .fields,.booking-fields,.schedule-form,.coach-create,.create-train-form,.station-form,.train-form{grid-template-columns:1fr}
+  .fields button,.booking-fields button,.schedule-form button,.coach-create button,.create-train-form button{grid-column:auto}
+  .route-time-grid{grid-template-columns:1fr 1fr}
+  .route-time-grid label:last-child{grid-column:1/-1}
+  .brand small{font-size:12px}
+  .train{align-items:flex-start}
+  .search-result,.ticket-passenger,.lookup,.recovery-actions{flex-direction:column;align-items:stretch}
+  .lookup input{max-width:none}
+  .button-row button,.recovery-actions button{width:100%}
+  .coach-heading{align-items:flex-start;flex-direction:column}
+}
+@media(prefers-reduced-motion:reduce){.sidebar,button{transition:none}}
+@media print{
+  @page{size:A4;margin:14mm}
+  body,.shell{background:#fff!important}
+  .sidebar,.backdrop,.topbar,.hero,nav,footer,.panel:not(.ticket-print-area),.ticket-actions button,.ticket-passenger button{display:none!important}
+  .content{margin:0}
+  main{padding:0!important;max-width:none!important}
+  .ticket-print-area{display:block!important;border:0!important;padding:0!important;margin:0!important;background:#fff!important}
+  .ticket-details,.ticket-reference>div,.ticket-passenger{break-inside:avoid}
+  .note{color:#555!important}
+}

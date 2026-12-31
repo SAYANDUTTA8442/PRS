@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import Response, JSONResponse
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -15,7 +16,7 @@ from redis.exceptions import RedisError
 from app.api.v1.admin import router as admin_router
 from app.api.v1.routes import router
 from app.core.config import settings
-from app.core.database import engine
+from app.core.database import probe_engine
 from app.observability import (JsonLogFormatter, request_id_context, HTTP_REQUESTS, HTTP_REQUEST_DURATION)
 from app.rate_limiting import get_redis_client, rate_limit_policy, consume_rate_limit
 
@@ -28,10 +29,13 @@ if not getattr(root_logger, "_rail_prs_json_configured", False):
     root_logger._rail_prs_json_configured = True
 
 logger = logging.getLogger("rail_prs.http")
+if not settings.jwt_configured:
+    # Passenger booking keeps working; administrator routes answer 503.
+    logger.error("JWT_SECRET_KEY is missing or shorter than 32 characters; administrator sign-in is disabled")
 
 app = FastAPI(
     title=settings.app_name,
-    version="0.9.3",
+    version="0.9.6.2",
     description=(
         "Academic railway passenger reservation prototype with authenticated route and schedule administration. "
         "Not an official Indian Railways service."
@@ -95,7 +99,12 @@ async def request_observability(request: Request, call_next):
                 "exception_type": type(exc).__name__,
             },
         )
-        raise
+        # Answer here so the response still gets CORS and request-ID headers.
+        response = JSONResponse(
+            status_code=500,
+            content={"detail": {"code": "INTERNAL_ERROR", "message": "Internal server error."}},
+        )
+        return response
     finally:
         route = request.scope.get("route")
         if response is not None:
@@ -122,31 +131,35 @@ async def request_observability(request: Request, call_next):
 # Outer CORS middleware also decorates early rate-limit and dependency errors.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=[origin.strip() for origin in settings.cors_origins.split(",") if origin.strip()],
     allow_credentials=False,
-    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Idempotency-Key", "Authorization", "X-Booking-Reference", "X-Request-ID"],
     expose_headers=["X-Request-ID", "Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining"],
 )
 
 @app.get("/health", tags=["Operations"])
 def health():
-    return {"status": "ok", "service": "rail-prs-api", "version": "0.9.3"}
+    return {"status": "ok", "service": "rail-prs-api", "version": "0.9.6.2"}
+
+
+def _probe_database() -> None:
+    with probe_engine.connect() as connection:
+        connection.execute(text("SELECT 1"))
 
 
 @app.get("/health/ready", tags=["Operations"])
 async def readiness():
     """Readiness requires PostgreSQL and the distributed rate-limit store."""
     try:
-        with engine.connect() as connection:
-            connection.execute(text("SELECT 1"))
+        await run_in_threadpool(_probe_database)
     except SQLAlchemyError as exc:
         raise HTTPException(status_code=503, detail="Database unavailable") from exc
     try:
         await get_redis_client(app).ping()
     except RedisError as exc:
         raise HTTPException(status_code=503, detail="Rate-limit store unavailable") from exc
-    return {"status": "ready", "database": "ok", "rate_limiter": "ok", "version": "0.9.3"}
+    return {"status": "ready", "database": "ok", "rate_limiter": "ok", "version": "0.9.6.2"}
 
 
 @app.get("/metrics", include_in_schema=False)

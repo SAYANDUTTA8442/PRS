@@ -1,18 +1,35 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
+import logging
 from typing import Any
 
 import jwt
 from pwdlib import PasswordHash
+from pwdlib.exceptions import UnknownHashError
 
 from app.core.config import settings
 
 _password_hash = PasswordHash.recommended()
+logger = logging.getLogger("rail_prs.security")
+
+PASSWORD_MIN_LENGTH, PASSWORD_MAX_LENGTH = 12, 256  # maximum matches AdminLogin
+# Verified when a username does not exist, so both failures cost one Argon2 check.
+_DUMMY_HASH = _password_hash.hash("no-account-has-this-password")
+
+
+class AuthNotConfigured(RuntimeError):
+    """The server cannot sign or verify tokens; never fall back to a default key."""
+
+
+def _jwt_key() -> str:
+    if not settings.jwt_configured:
+        raise AuthNotConfigured("JWT_SECRET_KEY must contain at least 32 characters.")
+    return settings.jwt_secret_key
 
 
 def hash_password(password: str) -> str:
-    if len(password) < 12:
+    if len(password) < PASSWORD_MIN_LENGTH:
         raise ValueError("Password must contain at least 12 characters.")
     return _password_hash.hash(password)
 
@@ -20,13 +37,19 @@ def hash_password(password: str) -> str:
 def verify_password(password: str, password_hash: str) -> bool:
     try:
         return _password_hash.verify(password, password_hash)
+    except UnknownHashError:
+        logger.error("Stored administrator password hash has an unsupported format")
+        return False
     except (ValueError, TypeError):
         return False
 
 
+def reject_unknown_user(password: str) -> None:
+    _password_hash.verify(password, _DUMMY_HASH)
+
+
 def create_access_token(subject: str, role: str) -> str:
-    if len(settings.jwt_secret_key) < 32:
-        raise RuntimeError("JWT_SECRET_KEY must contain at least 32 characters.")
+    key = _jwt_key()
     now = datetime.now(timezone.utc)
     payload: dict[str, Any] = {
         "sub": subject,
@@ -36,20 +59,29 @@ def create_access_token(subject: str, role: str) -> str:
         "iss": "rail-prs",
         "aud": "rail-prs-admin",
     }
-    return jwt.encode(payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
+    return jwt.encode(payload, key, algorithm=settings.jwt_algorithm)
 
 
 def decode_access_token(token: str) -> dict[str, Any]:
-    if len(settings.jwt_secret_key) < 32:
-        raise RuntimeError("JWT_SECRET_KEY must contain at least 32 characters.")
     return jwt.decode(
         token,
-        settings.jwt_secret_key,
+        _jwt_key(),
         algorithms=[settings.jwt_algorithm],
         issuer="rail-prs",
         audience="rail-prs-admin",
         options={"require": ["sub", "exp", "iat", "iss", "aud"]},
     )
+
+
+def derive_booking_reference(idempotency_key: str, request_hash: str) -> str:
+    """Re-creatable by the server for retries, but not from a database dump alone."""
+    token = legacy_booking_reference_digest(f"issue:v1:{idempotency_key}:{request_hash}")
+    return "RPRS-" + token[:32].upper()
+
+
+def booking_reference_digest(reference: str) -> str:
+    """Keyed verifier for an active booking reference."""
+    return legacy_booking_reference_digest(f"current:v1:{reference}")
 
 
 def legacy_booking_reference_digest(reference: str) -> str:

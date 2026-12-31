@@ -1,3 +1,4 @@
+import re
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 from typing import Annotated
@@ -16,12 +17,15 @@ from app.schemas import (
 )
 from app.services.reservation_service import (
     CancellationNotAllowed, DeparturePassed, IdempotencyConflict, InvalidJourney, ReservationConflict,
-    authenticate_booking_reference, booking_result, bookings_for_reference,
+    authenticate_booking_reference, booking_result, bookings_for_reference, ReferenceUnavailable,
     cancel_passenger, create_booking,
 )
 
 router = APIRouter()
 INDIA_TZ = ZoneInfo('Asia/Kolkata')
+# A UUID (or any 32+ character random token). The server cannot prove randomness,
+# so this rejects only keys that are clearly guessable.
+IDEMPOTENCY_KEY_PATTERN = re.compile(r"[A-Za-z0-9_-]{32,100}")
 
 
 @router.get("/trains/search", response_model=list[TrainSearchResult], tags=["Trains"])
@@ -88,7 +92,7 @@ def availability(
         raise HTTPException(status_code=404, detail={"code": "RUN_NOT_FOUND"})
     train = db.execute(select(Train).where(Train.train_id == run.train_id)).scalar_one_or_none()
     if run.run_status != "SCHEDULED" or not train or not train.is_active:
-        raise HTTPException(status_code=409, detail={"code": "RUN_NOT_BOOKABLE", "message": "Availability is only shown for active, scheduled runs."})
+        raise HTTPException(status_code=409, detail={"code": "RUN_NOT_BOOKABLE", "message": "Availability is only shown for active, scheduled runs.", "run_status": run.run_status})
 
     source = db.execute(
         select(RunStop).join(Station, Station.station_id == RunStop.station_id)
@@ -154,10 +158,14 @@ def book_train(
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=100)],
     db: Session = Depends(get_db),
 ):
+    if not IDEMPOTENCY_KEY_PATTERN.fullmatch(idempotency_key) or len(set(idempotency_key)) < 8:
+        raise HTTPException(status_code=400, detail={"code": "WEAK_IDEMPOTENCY_KEY", "message": "Idempotency-Key must be a random token of 32-100 characters, such as a UUID."})
     try:
         return create_booking(db, run_id, payload, idempotency_key)
     except IdempotencyConflict as exc:
         raise HTTPException(status_code=409, detail={"code": "IDEMPOTENCY_KEY_REUSED", "message": str(exc)}) from exc
+    except ReferenceUnavailable as exc:
+        raise HTTPException(status_code=409, detail={"code": "REFERENCE_UNAVAILABLE", "message": str(exc), "pnr": exc.pnr}) from exc
     except ReservationConflict as exc:
         raise HTTPException(status_code=409, detail={"code": "NO_INVENTORY", "message": str(exc)}) from exc
     except DeparturePassed as exc:
@@ -175,9 +183,10 @@ def get_booking(
     booking = db.execute(select(Booking).where(Booking.pnr == pnr)).scalar_one_or_none()
     if not booking:
         raise HTTPException(status_code=404, detail={"code": "PNR_NOT_FOUND"})
-    if not authenticate_booking_reference(db, booking, booking_reference):
+    reference = authenticate_booking_reference(db, booking, booking_reference)
+    if reference is None:
         raise HTTPException(status_code=403, detail={"code": "BOOKING_ACCESS_DENIED"})
-    return booking_result(db, booking)
+    return booking_result(db, booking, reference)
 
 
 @router.get("/passenger/bookings", response_model=list[BookingResponse], tags=["Passenger"])
@@ -186,7 +195,7 @@ def passenger_booking_history(
     db: Session = Depends(get_db),
 ):
     bookings = bookings_for_reference(db, booking_reference)
-    return [booking_result(db, item) for item in bookings]
+    return [booking_result(db, item, reference) for item, reference in bookings]
 
 
 @router.delete("/bookings/{pnr}/passengers/{passenger_id}", response_model=CancellationResponse, tags=["Cancellations"])

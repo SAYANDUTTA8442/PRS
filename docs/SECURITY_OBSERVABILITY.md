@@ -23,8 +23,8 @@ Migration `0007_security_audit_monitoring` does the following atomically:
 
 1. Generates a fresh 128-bit random reference for each legacy reference shorter than 40 characters.
 2. Stores only a keyed HMAC-SHA-256 verifier of the old reference, using `BOOKING_REFERENCE_PEPPER`.
-3. Allows the old reference to be used once to retrieve the booking or perform cancellation.
-4. Returns the replacement reference and clears the old verifier on successful upgrade.
+3. Accepts the old reference, and returns the replacement, until the replacement is first used.
+4. Clears the old verifier on that first use. A passenger whose response was lost can therefore retry; a legacy reference whose replacement is never used stays valid.
 
 Before running `alembic upgrade head`, set `BOOKING_REFERENCE_PEPPER` to at least 32 cryptographically random characters (for example, generate one with `python -c "import secrets; print(secrets.token_urlsafe(48))"`). A configured `JWT_SECRET_KEY` is accepted as a fallback, but a separate pepper is preferred. Keep the pepper unchanged across all API instances and backups until old references have been upgraded. Changing it early makes remaining legacy recovery verifiers unusable. The raw old reference is not retained in the database.
 
@@ -69,8 +69,10 @@ CI verifies migration 0007, PostgreSQL booking/cancellation and legacy-reference
 The Playwright suite uses stubbed API responses to keep UI workflows deterministic. PostgreSQL integration tests remain the authority for locking, migration and transaction semantics. Before production use, run browser tests against a staging API and add an external uptime/alerting target.
 
 
-## Prometheus bearer-token file
+## Prometheus bearer token
 
-Prometheus v3 does not support the former `--config.expand-env` approach. Create `monitoring/metrics-token` as a plain-text file containing exactly the same bearer token configured as `METRICS_TOKEN` for the API (no `Bearer ` prefix and no surrounding quotes), then start the monitoring profile. Keep this file out of version control; it is mounted read-only into Prometheus as its `credentials_file`. The API continues to return 404 when `METRICS_TOKEN` is not configured with at least 32 characters.
+Set `METRICS_TOKEN` (32+ characters) in `.env`. Compose passes it to the API and mounts the same value into Prometheus as the secret `/run/secrets/metrics_token`; no token file needs to be created.
 
-Legacy booking-reference verifiers are retained as keyed HMAC values after upgrade so that a passenger can retry if the first response carrying the replacement credential is lost. This preserves recovery but means the legacy credential remains accepted; protect the reference endpoints with the configured rate limits and treat legacy references as compromised if exposed.
+## Active booking references (0.9.4, migration 0009)
+
+Only a keyed verifier is stored. References already issued keep working. `BOOKING_REFERENCE_PEPPER` is required to run the migration and to book, and changing it invalidates every reference. A database backup taken before 0009 still holds plain-text references: protect or delete it.

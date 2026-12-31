@@ -15,17 +15,30 @@ from app.models.entities import (
     AdminUser, AuditLog, BookingEvent, BerthOccupancy, Booking, BookingPassenger, Reservation,
     RunBerth, RunCoach, RunStop, Station, Train, TrainRun, TrainStop,
 )
+from app.schemas import CLASS_BERTH_TYPES
 from app.schemas import (
     AdminLogin, AdminToken, AdminTrainRunResult, AdminUserResult,
-    RouteStopInput, RouteStopsReplace, StationCreate, StationResult, TrainRunCreate,
-    TrainCreate, TrainResult, RunStatusUpdate, RunCoachCreate, BerthLayoutReplace,
+    RouteStopInput, RouteStopsReplace, RunStatusResult, StationCreate, StationResult, StationUpdate, TrainRunCreate,
+    TrainCreate, TrainResult, TrainUpdate, RunStatusUpdate, RunCoachCreate, BerthLayoutReplace,
 )
-from app.security import create_access_token, decode_access_token, verify_password
+from app.security import (
+    AuthNotConfigured, create_access_token, decode_access_token, reject_unknown_user, verify_password,
+)
 from app.observability import request_id_context
 
 router = APIRouter(prefix="/admin", tags=["Administration"])
 bearer = HTTPBearer(auto_error=False)
 INDIA_TZ = ZoneInfo("Asia/Kolkata")
+ADMIN_ROLES = ("ADMIN", "OPERATIONS", "VIEWER")
+
+
+def _unauthorized(detail: str) -> HTTPException:
+    return HTTPException(status_code=401, detail=detail, headers={"WWW-Authenticate": "Bearer"})
+
+
+def _not_configured() -> HTTPException:
+    return HTTPException(status_code=503, detail={
+        "code": "AUTH_NOT_CONFIGURED", "message": "Authentication is not configured on the server."})
 
 
 def current_admin(
@@ -33,15 +46,21 @@ def current_admin(
     db: Session = Depends(get_db),
 ) -> AdminUser:
     if credentials is None:
-        raise HTTPException(status_code=401, detail="Authentication required", headers={"WWW-Authenticate": "Bearer"})
+        raise _unauthorized("Authentication required")
     try:
         claims = decode_access_token(credentials.credentials)
         user_id = int(claims["sub"])
-    except (jwt.PyJWTError, RuntimeError, ValueError, KeyError, TypeError) as exc:
-        raise HTTPException(status_code=401, detail="Invalid or expired access token", headers={"WWW-Authenticate": "Bearer"}) from exc
+    except AuthNotConfigured as exc:
+        raise _not_configured() from exc
+    except (jwt.PyJWTError, ValueError, KeyError, TypeError) as exc:
+        raise _unauthorized("Invalid or expired access token") from exc
+    # A correctly signed token for a non-staff role must never resolve to the
+    # staff account that happens to share its numeric subject.
+    if claims.get("role") not in ADMIN_ROLES:
+        raise HTTPException(status_code=403, detail="Administrator access required")
     user = db.get(AdminUser, user_id)
     if user is None or not user.is_active:
-        raise HTTPException(status_code=401, detail="Account is inactive or unavailable")
+        raise _unauthorized("Account is inactive or unavailable")
     return user
 
 
@@ -66,14 +85,17 @@ def record_audit(db: Session, actor: AdminUser, action: str, entity_type: str, e
 @router.post("/login", response_model=AdminToken)
 def login(payload: AdminLogin, db: Session = Depends(get_db)):
     user = db.execute(select(AdminUser).where(AdminUser.username == payload.username.strip().lower())).scalar_one_or_none()
-    if user is None or not verify_password(payload.password, user.password_hash):
-        raise HTTPException(status_code=401, detail="Invalid username or password")
+    if user is None:
+        reject_unknown_user(payload.password)
+        raise _unauthorized("Invalid username or password")
+    if not verify_password(payload.password, user.password_hash):
+        raise _unauthorized("Invalid username or password")
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Account is inactive")
     try:
         token = create_access_token(str(user.user_id), user.role)
-    except RuntimeError as exc:
-        raise HTTPException(status_code=503, detail="Authentication is not configured") from exc
+    except AuthNotConfigured as exc:
+        raise _not_configured() from exc
     user.last_login_at = datetime.now(timezone.utc)
     db.commit()
     return AdminToken(access_token=token, expires_in=settings.access_token_expire_minutes * 60, user=AdminUserResult.model_validate(user))
@@ -125,10 +147,68 @@ def create_station(
         record_audit(db, user, "CREATE", "STATION", str(station.station_id), {"station_code": station.station_code})
         db.commit()
         db.refresh(station)
-    except Exception:
+    except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(status_code=409, detail="Station code already exists or data is invalid")
+        raise HTTPException(status_code=409, detail="Station code already exists or data is invalid") from exc
     return station
+
+
+@router.put("/stations/{station_id}", response_model=StationResult)
+def update_station(
+    station_id: int,
+    payload: StationUpdate,
+    db: Session = Depends(get_db),
+    user: AdminUser = Depends(require_roles("ADMIN", "OPERATIONS")),
+):
+    station = db.execute(select(Station).where(Station.station_id == station_id).with_for_update()).scalar_one_or_none()
+    if station is None:
+        raise HTTPException(status_code=404, detail="Station not found")
+    before = {"station_code": station.station_code, "station_name": station.station_name, "is_active": station.is_active}
+    station.station_code = payload.station_code.strip().upper()
+    station.station_name = payload.station_name.strip()
+    station.city = (payload.city or "").strip() or None
+    station.state = (payload.state or "").strip() or None
+    station.is_active = payload.is_active
+    try:
+        db.flush()
+        record_audit(db, user, "UPDATE", "STATION", str(station_id), {
+            "before": before,
+            "after": {"station_code": station.station_code, "station_name": station.station_name, "is_active": station.is_active},
+        })
+        db.commit()
+        db.refresh(station)
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Station code already exists or data is invalid") from exc
+    return station
+
+
+@router.delete("/stations/{station_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_station(
+    station_id: int,
+    db: Session = Depends(get_db),
+    user: AdminUser = Depends(require_roles("ADMIN")),
+):
+    station = db.execute(select(Station).where(Station.station_id == station_id).with_for_update()).scalar_one_or_none()
+    if station is None:
+        raise HTTPException(status_code=404, detail="Station not found")
+    in_use = "This station is used by a route, train run or booking. Deactivate it instead."
+    references = (
+        select(TrainStop.station_id).where(TrainStop.station_id == station_id),
+        select(RunStop.station_id).where(RunStop.station_id == station_id),
+        select(Booking.booking_id).where(
+            (Booking.source_station_id == station_id) | (Booking.destination_station_id == station_id)),
+    )
+    if any(db.execute(query.limit(1)).first() for query in references):
+        raise HTTPException(status_code=409, detail=in_use)
+    record_audit(db, user, "DELETE", "STATION", str(station_id), {"station_code": station.station_code})
+    db.delete(station)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=in_use) from exc
+    return None
 
 
 @router.get("/trains", response_model=list[TrainResult])
@@ -156,10 +236,58 @@ def create_train(
         record_audit(db, user, "CREATE", "TRAIN", str(train.train_id), {"train_number": train.train_number})
         db.commit()
         db.refresh(train)
-    except Exception:
+    except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(status_code=409, detail="Train number already exists or data is invalid")
+        raise HTTPException(status_code=409, detail="Train number already exists or data is invalid") from exc
     return train
+
+
+@router.put("/trains/{train_id}", response_model=TrainResult)
+def update_train(
+    train_id: int,
+    payload: TrainUpdate,
+    db: Session = Depends(get_db),
+    user: AdminUser = Depends(require_roles("ADMIN", "OPERATIONS")),
+):
+    train = db.execute(select(Train).where(Train.train_id == train_id).with_for_update()).scalar_one_or_none()
+    if train is None:
+        raise HTTPException(status_code=404, detail="Train not found")
+    before = {"train_number": train.train_number, "train_name": train.train_name, "is_active": train.is_active}
+    train.train_number = payload.train_number.strip().upper()
+    train.train_name = payload.train_name.strip()
+    train.train_type = (payload.train_type or "").strip() or None
+    train.is_active = payload.is_active
+    try:
+        db.flush()
+        record_audit(db, user, "UPDATE", "TRAIN", str(train_id), {
+            "before": before,
+            "after": {"train_number": train.train_number, "train_name": train.train_name, "is_active": train.is_active},
+        })
+        db.commit()
+        db.refresh(train)
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Train number already exists or data is invalid") from exc
+    return train
+
+
+@router.delete("/trains/{train_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_train(
+    train_id: int,
+    db: Session = Depends(get_db),
+    user: AdminUser = Depends(require_roles("ADMIN")),
+):
+    # Same row lock as run creation, so a run cannot appear mid-delete.
+    train = db.execute(select(Train).where(Train.train_id == train_id).with_for_update()).scalar_one_or_none()
+    if train is None:
+        raise HTTPException(status_code=404, detail="Train not found")
+    if db.execute(select(TrainRun.run_id).where(TrainRun.train_id == train_id).limit(1)).first():
+        raise HTTPException(status_code=409, detail="This train has scheduled or past runs. Deactivate it instead.")
+    db.execute(delete(TrainStop).where(TrainStop.train_id == train_id))
+    record_audit(db, user, "DELETE", "TRAIN", str(train_id), {"train_number": train.train_number})
+    db.delete(train)
+    db.commit()
+    return None
 
 
 def _route_stops_response(db: Session, train_id: int):
@@ -307,9 +435,9 @@ def replace_train_route(
             {"stop_count": len(payload.stops), "station_ids": [item.station_id for item in payload.stops]},
         )
         db.commit()
-    except Exception:
+    except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(status_code=409, detail="Route could not be saved")
+        raise HTTPException(status_code=409, detail="Route could not be saved") from exc
     return _route_stops_response(db, train_id)
 
 
@@ -348,7 +476,7 @@ def create_train_run(
     db: Session = Depends(get_db),
     user: AdminUser = Depends(require_roles("ADMIN", "OPERATIONS")),
 ):
-    if payload.journey_date < date.today():
+    if payload.journey_date < datetime.now(INDIA_TZ).date():
         raise HTTPException(status_code=422, detail="Journey date cannot be in the past")
     # The same lock used by route replacement makes the template snapshot atomic.
     train = db.execute(
@@ -409,19 +537,6 @@ RUN_TRANSITIONS = {
     "ARRIVED": set(),
     "CANCELLED": set(),
 }
-ALLOWED_BERTH_TYPES = {"LB", "MB", "UB", "SL", "SU", "SIDE_L", "SIDE_U", "SEAT"}
-CLASS_BERTH_TYPES = {
-    "SL": {"LB", "MB", "UB", "SL", "SU"},
-    "3A": {"LB", "MB", "UB", "SL", "SU"},
-    "3E": {"LB", "MB", "UB", "SL", "SU"},
-    "2A": {"LB", "UB", "SL", "SU"},
-    "1A": {"LB", "UB"},
-    "CC": {"SEAT"},
-    "EC": {"SEAT"},
-    "2S": {"SEAT"},
-}
-
-
 def _locked_run(db: Session, run_id: int) -> TrainRun:
     run = db.execute(
         select(TrainRun).where(TrainRun.run_id == run_id).with_for_update()
@@ -458,7 +573,46 @@ def _coach_response(db: Session, coach: RunCoach):
     }
 
 
-@router.patch("/runs/{run_id}/status")
+@router.get("/runs/{run_id}/cancellation-impact")
+def cancellation_impact(
+    run_id: int,
+    db: Session = Depends(get_db),
+    user: AdminUser = Depends(require_roles("ADMIN", "OPERATIONS")),
+):
+    if db.get(TrainRun, run_id) is None:
+        raise HTTPException(status_code=404, detail="Train run not found")
+    bookings, passengers = db.execute(
+        select(func.count(func.distinct(Booking.booking_id)), func.count(BookingPassenger.passenger_id))
+        .join(BookingPassenger, BookingPassenger.booking_id == Booking.booking_id)
+        .where(Booking.run_id == run_id, Booking.booking_status != "CANCELLED",
+               BookingPassenger.passenger_status != "CANCELLED")
+    ).one()
+    return {"bookings": bookings, "passengers": passengers}
+
+
+CANCELLATION_COUNTS = ("bookings_cancelled", "passengers_affected", "occupancy_released")
+
+
+def _cancellation_replay(db: Session, run_id: int) -> dict:
+    """Report the original cancellation from its audit row; nothing is written."""
+    original = db.execute(
+        select(AuditLog)
+        .where(AuditLog.action == "TRANSITION_RUN", AuditLog.entity_type == "TRAIN_RUN",
+               AuditLog.entity_id == str(run_id), AuditLog.details["to"].astext == "CANCELLED")
+        .order_by(AuditLog.audit_id)
+        .limit(1)
+    ).scalar_one_or_none()
+    details = original.details if original else {}
+    return {
+        "run_id": run_id, "run_status": "CANCELLED",
+        "cancelled_now": False, "already_cancelled": True,
+        # Missing means unrecorded (cancelled before v0.9.6.2), never zero.
+        **{key: details.get(key) for key in CANCELLATION_COUNTS},
+        "cancelled_at": details.get("cancelled_at") or (original.created_at if original else None),
+    }
+
+
+@router.patch("/runs/{run_id}/status", response_model=RunStatusResult, response_model_exclude_unset=True)
 def transition_run_status(
     run_id: int,
     payload: RunStatusUpdate,
@@ -468,10 +622,15 @@ def transition_run_status(
     run = _locked_run(db, run_id)
     current = run.run_status
     target = payload.run_status
+    if current == target == "CANCELLED":
+        return _cancellation_replay(db, run.run_id)
     if target not in RUN_TRANSITIONS.get(current, set()):
         raise HTTPException(status_code=409, detail=f"Invalid run transition: {current} -> {target}")
 
+    summary = {}
     if target == "CANCELLED":
+        summary = {"bookings_cancelled": 0, "passengers_affected": 0, "occupancy_released": 0,
+                   "cancelled_at": datetime.now(timezone.utc)}
         booking_ids = db.execute(
             select(Booking.booking_id).where(Booking.run_id == run_id, Booking.booking_status != "CANCELLED")
         ).scalars().all()
@@ -480,11 +639,18 @@ def transition_run_status(
             .join(Booking, Booking.booking_id == BookingPassenger.booking_id)
             .where(Booking.run_id == run_id)
         ).scalars().all()
+        summary["bookings_cancelled"] = len(booking_ids)
+        if booking_ids:
+            summary["passengers_affected"] = db.scalar(
+                select(func.count()).select_from(BookingPassenger).where(
+                    BookingPassenger.booking_id.in_(booking_ids),
+                    BookingPassenger.passenger_status != "CANCELLED"))
         reservation_ids = db.execute(
             select(Reservation.reservation_id).where(Reservation.passenger_id.in_(passenger_ids))
         ).scalars().all() if passenger_ids else []
         if reservation_ids:
-            db.execute(delete(BerthOccupancy).where(BerthOccupancy.reservation_id.in_(reservation_ids)))
+            summary["occupancy_released"] = db.execute(
+                delete(BerthOccupancy).where(BerthOccupancy.reservation_id.in_(reservation_ids))).rowcount
             db.execute(
                 update(Reservation).where(Reservation.reservation_id.in_(reservation_ids))
                 .values(reservation_status="CANCELLED")
@@ -512,10 +678,16 @@ def transition_run_status(
             ])
 
     run.run_status = target
-    record_audit(db, user, "TRANSITION_RUN", "TRAIN_RUN", str(run_id), {"from": current, "to": target})
+    # The audit row commits with the cancellation, so it is the durable record a
+    # retry reads back. The timestamp is stored as text to replay it exactly.
+    recorded = {**summary, "cancelled_at": summary["cancelled_at"].isoformat()} if summary else {}
+    record_audit(db, user, "TRANSITION_RUN", "TRAIN_RUN", str(run_id),
+                 {"from": current, "to": target, **recorded})
     db.commit()
     db.refresh(run)
-    return {"run_id": run.run_id, "run_status": run.run_status}
+    if target == "CANCELLED":
+        summary.update(cancelled_now=True, already_cancelled=False)
+    return {"run_id": run.run_id, "run_status": run.run_status, **summary}
 
 
 @router.get("/runs/{run_id}/coaches")
@@ -595,7 +767,9 @@ def replace_coach_berths(
     run = _locked_run(db, coach.run_id)
     _ensure_inventory_editable(db, run)
     allowed_for_class = CLASS_BERTH_TYPES.get(coach.class_code)
-    if allowed_for_class is not None:
+    if allowed_for_class is None:
+        raise HTTPException(status_code=422, detail=f"Unsupported coach class: {coach.class_code}")
+    else:
         invalid_for_class = sorted(set(payload.berth_types) - allowed_for_class)
         if invalid_for_class:
             raise HTTPException(

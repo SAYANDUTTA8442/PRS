@@ -6,7 +6,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-railprs}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-local}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -48,8 +48,10 @@ services:
       RATE_LIMIT_PNR_PER_MINUTE: ${RATE_LIMIT_PNR_PER_MINUTE:-30}
       RATE_LIMIT_CANCELLATION_PER_MINUTE: ${RATE_LIMIT_CANCELLATION_PER_MINUTE:-10}
       BOOKING_REFERENCE_PEPPER: ${BOOKING_REFERENCE_PEPPER:-${JWT_SECRET_KEY:-}}
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     depends_on:
       db:
         condition: service_healthy
@@ -74,7 +76,7 @@ services:
     environment:
       VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8000}
     ports:
-      - "5173:5173"
+      - "127.0.0.1:5173:5173"
     depends_on:
       api:
         condition: service_healthy
@@ -90,13 +92,12 @@ services:
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
       - "--storage.tsdb.retention.time=15d"
-    environment:
-      METRICS_TOKEN: ${METRICS_TOKEN:-}
+    secrets:
+      - metrics_token
     ports:
       - "127.0.0.1:9090:9090"
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - ./monitoring/metrics-token:/etc/prometheus/metrics-token:ro
       - prometheus_data:/prometheus
     depends_on:
       api:
@@ -106,6 +107,10 @@ services:
       options:
         max-size: "10m"
         max-file: "5"
+
+secrets:
+  metrics_token:
+    environment: METRICS_TOKEN
 
 volumes:
   postgres_data:

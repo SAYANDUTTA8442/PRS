@@ -7,6 +7,7 @@ from app.models.entities import Station, Train, TrainRun, TrainStop, RunStop, Ru
 
 
 INDIA_TZ = ZoneInfo("Asia/Kolkata")
+SEED_DAYS = 30
 
 
 def main():
@@ -61,51 +62,54 @@ def main():
             db.add_all(template)
             db.flush()
 
-        # Re-seeding always creates the demo run one week ahead.
-        run_date = date.today() + timedelta(days=7)
-        run = db.execute(select(TrainRun).where(
-            TrainRun.train_id == train.train_id, TrainRun.journey_date == run_date
-        )).scalar_one_or_none()
-        if run is None:
-            run = TrainRun(train_id=train.train_id, journey_date=run_date)
-            db.add(run)
-            db.flush()
+        # Keep a rolling window of demo runs. Re-running the seed tops it up.
+        today = datetime.now(INDIA_TZ).date()
+        for days_ahead in range(1, SEED_DAYS + 1):
+            run_date = today + timedelta(days=days_ahead)
+            run = db.execute(select(TrainRun).where(
+                TrainRun.train_id == train.train_id, TrainRun.journey_date == run_date
+            )).scalar_one_or_none()
+            if run is None:
+                run = TrainRun(train_id=train.train_id, journey_date=run_date)
+                db.add(run)
+                db.flush()
 
-        existing_stops = db.execute(
-            select(RunStop).where(RunStop.run_id == run.run_id).order_by(RunStop.stop_sequence)
-        ).scalars().all()
-        if not existing_stops:
-            run_stops = []
-            for sequence, (code, arrival, departure, day_offset) in enumerate(schedule, start=1):
-                base_date = run_date + timedelta(days=day_offset)
-                run_stops.append(RunStop(
-                    run_id=run.run_id,
-                    station_id=stations[code].station_id,
-                    stop_sequence=sequence,
-                    arrival_time=datetime.combine(base_date, arrival).replace(tzinfo=INDIA_TZ) if arrival else None,
-                    departure_time=datetime.combine(base_date, departure).replace(tzinfo=INDIA_TZ) if departure else None,
-                ))
-            db.add_all(run_stops)
-        elif all(stop.arrival_time is None and stop.departure_time is None for stop in existing_stops):
-            # Backfill timestamps for databases created by the v0.4 seed script.
-            for stop, (code, arrival, departure, day_offset) in zip(existing_stops, schedule):
-                base_date = run_date + timedelta(days=day_offset)
-                stop.station_id = stations[code].station_id
-                stop.arrival_time = datetime.combine(base_date, arrival).replace(tzinfo=INDIA_TZ) if arrival else None
-                stop.departure_time = datetime.combine(base_date, departure).replace(tzinfo=INDIA_TZ) if departure else None
+            existing_stops = db.execute(
+                select(RunStop).where(RunStop.run_id == run.run_id).order_by(RunStop.stop_sequence)
+            ).scalars().all()
+            if not existing_stops:
+                run_stops = []
+                for sequence, (code, arrival, departure, day_offset) in enumerate(schedule, start=1):
+                    base_date = run_date + timedelta(days=day_offset)
+                    run_stops.append(RunStop(
+                        run_id=run.run_id,
+                        station_id=stations[code].station_id,
+                        stop_sequence=sequence,
+                        arrival_time=datetime.combine(base_date, arrival).replace(tzinfo=INDIA_TZ) if arrival else None,
+                        departure_time=datetime.combine(base_date, departure).replace(tzinfo=INDIA_TZ) if departure else None,
+                    ))
+                db.add_all(run_stops)
+            elif all(stop.arrival_time is None and stop.departure_time is None for stop in existing_stops):
+                # Backfill timestamps for databases created by the v0.4 seed script.
+                for stop, (code, arrival, departure, day_offset) in zip(existing_stops, schedule):
+                    base_date = run_date + timedelta(days=day_offset)
+                    stop.station_id = stations[code].station_id
+                    stop.arrival_time = datetime.combine(base_date, arrival).replace(tzinfo=INDIA_TZ) if arrival else None
+                    stop.departure_time = datetime.combine(base_date, departure).replace(tzinfo=INDIA_TZ) if departure else None
 
-        coach = db.execute(select(RunCoach).where(
-            RunCoach.run_id == run.run_id, RunCoach.coach_number == "S1"
-        )).scalar_one_or_none()
-        if coach is None:
-            coach = RunCoach(run_id=run.run_id, coach_number="S1", class_code="SL")
-            db.add(coach)
-            db.flush()
-            berth_types = ["LB", "MB", "UB", "LB", "MB", "UB", "SL", "SU"]
-            for number, kind in enumerate(berth_types, start=1):
-                db.add(RunBerth(run_coach_id=coach.run_coach_id, berth_number=number, berth_type=kind))
+            coach = db.execute(select(RunCoach).where(
+                RunCoach.run_id == run.run_id, RunCoach.coach_number == "S1"
+            )).scalar_one_or_none()
+            if coach is None:
+                coach = RunCoach(run_id=run.run_id, coach_number="S1", class_code="SL")
+                db.add(coach)
+                db.flush()
+                berth_types = ["LB", "MB", "UB", "LB", "MB", "UB", "SL", "SU"]
+                for number, kind in enumerate(berth_types, start=1):
+                    db.add(RunBerth(run_coach_id=coach.run_coach_id, berth_number=number, berth_type=kind))
+
         db.commit()
-        print(f"Seeded RAIL-PRS fictional demo train run ID {run.run_id} for {run_date}")
+        print(f"Seeded RAIL-PRS fictional demo runs for the next {SEED_DAYS} days, through {run_date}")
     finally:
         db.close()
 

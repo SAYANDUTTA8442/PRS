@@ -1,4 +1,13 @@
+from pathlib import Path
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_BACKEND_DIR = Path(__file__).resolve().parents[2]
+# Anchored to this file, not the working directory: the documented location is the
+# repository-root .env, while the backend is started from backend/. A later file
+# wins, and real environment variables override both.
+ENV_FILES = (_BACKEND_DIR.parent / ".env", _BACKEND_DIR / ".env")
+MIN_JWT_SECRET_LENGTH = 32
 
 
 class Settings(BaseSettings):
@@ -15,7 +24,12 @@ class Settings(BaseSettings):
     rate_limit_cancellation_per_minute: int = 10
     booking_reference_pepper: str = ""
     metrics_token: str = ""
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    model_config = SettingsConfigDict(env_file=ENV_FILES, env_file_encoding="utf-8-sig", extra="ignore")
+
+    @property
+    def jwt_configured(self) -> bool:
+        return len(self.jwt_secret_key.strip()) >= MIN_JWT_SECRET_LENGTH
 
 
 settings = Settings()

@@ -86,10 +86,11 @@ class Booking(Base):
     __table_args__ = (
         CheckConstraint("source_sequence < destination_sequence"),
         Index("ix_bookings_legacy_reference_hash", "legacy_booking_reference_hash", unique=True),
+        Index("ix_bookings_run_id", "run_id"),
     )
     booking_id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
     pnr: Mapped[str] = mapped_column(String(16), unique=True, nullable=False)
-    booking_reference: Mapped[str] = mapped_column(String(40), unique=True, nullable=False)
+    booking_reference_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     legacy_booking_reference_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     idempotency_key: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
     request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -166,6 +167,7 @@ class BookingEvent(Base):
     __tablename__ = "booking_events"
     __table_args__ = (
         Index("ix_booking_events_booking_created_at", "booking_id", "created_at"),
+        Index("ix_booking_events_created_at", "created_at", "event_id"),
     )
     event_id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
     booking_id: Mapped[int] = mapped_column(ForeignKey("bookings.booking_id"), nullable=False)
